@@ -2,17 +2,22 @@ package dev.rain.laundry.diagnostics
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.OffsetDateTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 class DiagnosticCodecTest {
+    private val exportTime = OffsetDateTime.parse("2026-11-26T10:07:00+08:00")
     private fun entry(time: Long = 1_700_000_000_000) = DiagnosticEntry(time,
         DiagnosticOperation.ORDER_QUERY, DiagnosticStatus.SUCCESS, 123, null)
 
-    @Test fun newestTwoHundredResultsSurviveRolloverAndReload() {
+    @Test fun newestResultsSurviveRolloverAndReload() {
         var history = emptyList<DiagnosticEntry>()
-        repeat(350) { history = DiagnosticCodec.append(history, entry(it.toLong())) }
-        assertEquals(200, history.size)
+        repeat(DiagnosticCodec.MAX_ENTRIES + 150) { history = DiagnosticCodec.append(history, entry(it.toLong())) }
+        assertEquals(DiagnosticCodec.MAX_ENTRIES, history.size)
         assertEquals(150L, history.first().timeMs)
-        assertEquals(349L, history.last().timeMs)
+        assertEquals(DiagnosticCodec.MAX_ENTRIES + 149L, history.last().timeMs)
         assertEquals(history, DiagnosticCodec.decode(DiagnosticCodec.encode(history)))
     }
 
@@ -53,7 +58,7 @@ class DiagnosticCodecTest {
     }
 
     @Test fun emptyUnknownOrOversizedStorageDoesNotLeakRawContent() {
-        for (raw in listOf(null, "", "v2\n", "{private-json}", "v1\n" + "x".repeat(65_536))) {
+        for (raw in listOf(null, "", "v3\n", "{private-json}", "v1\n" + "x".repeat(DiagnosticCodec.MAX_SERIALIZED_CHARS))) {
             assertTrue(DiagnosticCodec.decode(raw).isEmpty())
         }
     }
@@ -70,16 +75,55 @@ class DiagnosticCodecTest {
     }
 
     @Test fun textExportUsesUtcFixedColumnNamesAndOnlyBoundedRecords() {
-        val history = List(250) { entry(1_700_000_000_000 + it) }
-        val exported = DiagnosticCodec.export(history)
-        assertTrue(exported.startsWith("Jianxi local diagnostics v1\ntime_utc\toperation\tstatus\tduration_ms\terror_code\n"))
-        assertEquals(202, exported.lineSequence().filter { it.isNotEmpty() }.count())
+        val history = List(DiagnosticCodec.MAX_ENTRIES + 50) { entry(1_700_000_000_000 + it) }
+        val exported = DiagnosticCodec.export(history, exportTime)
+        assertTrue(exported.startsWith("Jianxi local diagnostics v2\nexport_app_version="))
+        assertTrue(exported.contains("exported_at_local=2026-11-26T10:07+08:00 records="))
+        assertTrue(exported.contains("time_utc\toperation\tstatus\tduration_ms\terror_code\ttrace\tevent_build\tdetails\n"))
+        assertEquals(DiagnosticCodec.MAX_ENTRIES + 4, exported.lineSequence().filter { it.isNotEmpty() }.count())
         assertTrue(exported.contains("2023-11-14T22:13:20.050Z\tORDER_QUERY\tSUCCESS\t123\t-"))
         assertFalse(exported.contains("2023-11-14T22:13:20Z\t"))
     }
 
     @Test fun exportedPublicEntriesStillPassTheFixedSchema() {
         val invalid = entry().copy(timeMs = Long.MAX_VALUE, errorCode = -42)
-        assertEquals(DiagnosticCodec.export(emptyList()), DiagnosticCodec.export(listOf(invalid)))
+        assertEquals(DiagnosticCodec.export(emptyList(), exportTime), DiagnosticCodec.export(listOf(invalid), exportTime))
+    }
+
+    @Test fun legacyEntriesKeepUnknownBuildAndTraceAcrossMigration() {
+        val old = DiagnosticCodec.decode("v1\n1700000000000|WATER_QUERY|SUCCESS|81|-\n").single()
+        assertNull(old.trace)
+        assertNull(old.buildCode)
+        val current = DiagnosticCodec.entry(1_700_000_001_000, DiagnosticOperation.WATER_ACTION, DiagnosticStatus.SKIPPED,
+            null, null, setOf(DiagnosticDetail.STOP_CONFIRMED, DiagnosticDetail.REMOTE_STOP_UNSUPPORTED), 42)
+        assertTrue(current.buildCode!! > 0)
+        val restored = DiagnosticCodec.decode(DiagnosticCodec.encode(listOf(old, current)))
+        assertEquals(listOf(old, current), restored)
+        val exported = DiagnosticCodec.export(restored, exportTime)
+        assertTrue(exported.contains("WATER_QUERY\tSUCCESS\t81\t-\t-\t-\t-"))
+        assertTrue(exported.contains("\t42\t${current.buildCode}\tSTOP_CONFIRMED,REMOTE_STOP_UNSUPPORTED"))
+    }
+
+    @Test fun unrecognizedDetailsAndIdentifiersAreRejected() {
+        val fields = "1700000000000|WATER_ACTION|SKIPPED|-|-"
+        val bad = listOf("|0|50|BUSY", "|1000000|50|BUSY", "|123|0|BUSY", "|123|50|BUSY,private-token",
+            "|123|50|device-ID", "|123|50|BUSY|private-token")
+        for (suffix in bad) assertTrue(DiagnosticCodec.decode("v2\n" + fields + suffix + "\n").isEmpty())
+    }
+
+    @Test fun traceFollowsNestedDispatchersAndIsReleasedAtEnd() = runBlocking {
+        val previous = DiagnosticsLog.currentTrace()
+        DiagnosticsLog.withTrace {
+            val trace = DiagnosticsLog.currentTrace()
+            assertNotNull(trace)
+            withContext(Dispatchers.IO) {
+                DiagnosticsLog.withTrace {
+                    assertEquals(trace, DiagnosticsLog.currentTrace())
+                    DiagnosticsLog.record(DiagnosticOperation.WATER_ACTION, DiagnosticStatus.STARTED)
+                    assertEquals(trace, DiagnosticsLog.entries.value.last().trace)
+                }
+            }
+        }
+        assertEquals(previous, DiagnosticsLog.currentTrace())
     }
 }

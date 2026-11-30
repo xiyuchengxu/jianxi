@@ -19,8 +19,7 @@ import dev.rain.laundry.data.SessionVault
 import dev.rain.laundry.diagnostics.DiagnosticOperation
 import dev.rain.laundry.diagnostics.DiagnosticStatus
 import dev.rain.laundry.diagnostics.DiagnosticsLog
-import dev.rain.laundry.diagnostics.DiagnosticCodec
-import dev.rain.laundry.diagnostics.DiagnosticEntry
+import dev.rain.laundry.diagnostics.DiagnosticDetail
 import dev.rain.laundry.diagnostics.DiagnosticsExportResult
 import dev.rain.laundry.diagnostics.DiagnosticsExportViewModel
 import dev.rain.laundry.i18n.AppLanguage
@@ -44,13 +43,15 @@ class DiagnosticsRuntimeTest {
     private val context get() = instrumentation.targetContext
     private val automation get() = instrumentation.uiAutomation
 
-    @Test fun loggedOutUserCanOpenDiagnosticsThroughSettingsWithoutPoints() = withFixture(DesignStyle.MATERIAL) {
+    @Test fun loggedOutUserCanOpenDiagnosticsThroughSettingsAndReturn() = withFixture(DesignStyle.MATERIAL) { scenario ->
         openDiagnosticsThroughSettings()
         awaitNode { it.text?.toString() == appText(R.string.diagnostics_summary, DiagnosticsLog.MAX_ENTRIES) }
         assertNotNull(find { it.text?.toString() == appText(R.string.diagnostics_export) })
         assertNoPoints()
         capture("material-diagnostics.png")
         click(appText(R.string.scanner_close))
+        awaitNode { it.contentDescription?.toString() == appText(R.string.diagnostics_title) }
+        scenario.recreate()
         awaitNode { it.contentDescription?.toString() == appText(R.string.diagnostics_title) }
         assertNoPoints()
     }
@@ -103,8 +104,11 @@ class DiagnosticsRuntimeTest {
     @Test fun txtExportWritesExactContentAndRetainsResultAcrossRecreation() = withFixture(DesignStyle.MATERIAL) { scenario ->
         openDiagnosticsThroughSettings()
         val target = File.createTempFile("diagnostics-export-test-", ".txt", context.cacheDir)
-        val expected = DiagnosticCodec.export(listOf(DiagnosticEntry(1_700_000_000_000,
-            DiagnosticOperation.WATER_QUERY, DiagnosticStatus.HTTP_ERROR, 87, 405)))
+        DiagnosticsLog.clear()
+        DiagnosticsLog.record(DiagnosticOperation.WATER_ACTION, DiagnosticStatus.SKIPPED,
+            details = setOf(DiagnosticDetail.STOP_CONFIRMED, DiagnosticDetail.REMOTE_STOP_UNSUPPORTED), trace = 11)
+        val expectedRow = DiagnosticsLog.exportText().lineSequence().last { it.isNotEmpty() }
+        val cutoff = java.util.concurrent.atomic.AtomicLong()
         val originalModel = AtomicReference<DiagnosticsExportViewModel>()
         try {
             // A shorter export must truncate the previous file rather than leave stale trailing data.
@@ -112,18 +116,24 @@ class DiagnosticsRuntimeTest {
             scenario.onActivity { activity ->
                 val model = ViewModelProvider(activity)[DiagnosticsExportViewModel::class.java]
                 originalModel.set(model)
-                model.export(Uri.fromFile(target), expected)
-                assertTrue(model.state.value.writing)
+                cutoff.set(model.preparePicker())
             }
             scenario.recreate()
             scenario.onActivity { activity ->
-                assertSame(originalModel.get(), ViewModelProvider(activity)[DiagnosticsExportViewModel::class.java])
+                val model = ViewModelProvider(activity)[DiagnosticsExportViewModel::class.java]
+                assertSame(originalModel.get(), model)
+                DiagnosticsLog.record(DiagnosticOperation.WATER_QUERY, DiagnosticStatus.SUCCESS)
+                model.finishPicker(Uri.fromFile(target), cutoff.get())
+                assertTrue(model.state.value.writing)
             }
             await { originalModel.get().state.value.result != null }
             assertFalse(originalModel.get().state.value.writing)
             assertEquals(DiagnosticsExportResult.SAVED, originalModel.get().state.value.result)
-            assertEquals(expected, target.readText(Charsets.UTF_8))
-            assertTrue(target.readText(Charsets.UTF_8).contains("WATER_QUERY\tHTTP_ERROR\t87\t405"))
+            val text = target.readText(Charsets.UTF_8)
+            assertTrue(text.startsWith("Jianxi local diagnostics v2\n"))
+            assertTrue(text.contains("records=1 "))
+            assertTrue(text.endsWith(expectedRow + "\n"))
+            assertFalse(text.contains("obsolete data"))
             awaitNode { it.text?.toString() == appText(R.string.diagnostics_export_done) }
             val exportButton = awaitNode { it.text?.toString() == appText(R.string.diagnostics_export) }
             var action: AccessibilityNodeInfo? = exportButton

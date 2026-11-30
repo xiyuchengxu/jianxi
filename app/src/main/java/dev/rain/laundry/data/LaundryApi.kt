@@ -2,8 +2,13 @@ package dev.rain.laundry.data
 
 import com.google.gson.*
 import dev.rain.laundry.core.*
+import dev.rain.laundry.diagnostics.DiagnosticDetail.*
 import dev.rain.laundry.diagnostics.DiagnosticStatus
 import dev.rain.laundry.diagnostics.DiagnosticOperation
+import dev.rain.laundry.diagnostics.DiagnosticOperation.WATER_COMMAND_RESULT
+import dev.rain.laundry.diagnostics.DiagnosticOperation.WATER_SETTLEMENT_RESULT
+import dev.rain.laundry.diagnostics.DiagnosticOperation.WATER_START_RESULT
+import dev.rain.laundry.diagnostics.DiagnosticOperation.WATER_STOP_RESULT
 import dev.rain.laundry.diagnostics.DiagnosticsLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -111,7 +116,8 @@ class LaundryApi(
             status = DiagnosticStatus.SESSION_EXPIRED
             throw e
         } catch (e: BusinessRejected) {
-            status = DiagnosticStatus.REJECTED
+            // HTTP 403 and a platform rejection inside a successful HTTP response can share the same code.
+            if (status != DiagnosticStatus.HTTP_ERROR) status = DiagnosticStatus.REJECTED
             errorCode = e.code
             throw e
         } catch (_: IOException) {
@@ -423,7 +429,7 @@ class LaundryApi(
     }
 
     override suspend fun waterStatus(outlet: WaterOutlet): WaterStatus =
-        WaterRules.status(post("goods/water/sync", mapOf("skuId" to outlet.id)))
+        decodeWaterStatus(post("goods/water/sync", mapOf("skuId" to outlet.id)))
 
     /** Original wire-15 use/return checks popup/shop. pinpoint only generates an opening URL. */
     suspend fun waterAlipayRequirement(device: WaterDevice): WaterAlipayRequirement {
@@ -530,51 +536,93 @@ class LaundryApi(
         val riskDevice = Device(device.id, device.name, device.imei, "04", device.shopId, device.orgId, 0, emptyList())
         val result = post("goods/water/unlock", mapOf("skuId" to outlet.id, "promotions" to WaterRules.promotions()),
             riskDevice to fix)
-        if (!result.isJsonObject) throw ClientError("饮水启动结果尚未确认，请刷新状态")
+        if (!result.isJsonObject) invalidWaterResult(WATER_START_RESULT, "饮水启动结果尚未确认，请刷新状态", result.waterDataShape())
         val value = result.asJsonObject
         val msgId = value.text("msgId")
-        val issue = try { checkPointsPayment { NoPointsPayment.verifyResponse(value) }; null }
-            catch (_: ClientError) { WaterCommandSubmittedUnconfirmed() }
-        return WaterStart(value.text("orderNo"), msgId,
-            issue ?: if (msgId.isBlank()) WaterCommandSubmittedUnconfirmed() else null)
+        val orderNo = value.text("orderNo")
+        val pointsVerified = try { checkPointsPayment { NoPointsPayment.verifyResponse(value) }; true }
+            catch (_: ClientError) { false }
+        val issue = if (!pointsVerified || msgId.isBlank()) WaterCommandSubmittedUnconfirmed() else null
+        DiagnosticsLog.record(WATER_START_RESULT, if (issue == null) DiagnosticStatus.SUCCESS else DiagnosticStatus.UNCONFIRMED,
+            details = buildSet {
+                if (orderNo.isNotBlank()) add(HAS_ORDER_NUMBER)
+                add(if (msgId.isBlank()) MISSING_COMMAND_ID else HAS_COMMAND_ID)
+                if (!pointsVerified) add(POINTS_UNVERIFIED)
+            })
+        return WaterStart(orderNo, msgId, issue)
     }
 
     suspend fun waterCommandAccepted(msgId: String): Boolean {
         val result = post("machine/msg/sync", mapOf("msgId" to msgId))
-        if (!result.isJsonObject) return false
-        return result.asJsonObject.text("state").equals("OK", true)
+        if (!result.isJsonObject) {
+            DiagnosticsLog.record(WATER_COMMAND_RESULT, DiagnosticStatus.INVALID_RESPONSE, details = setOf(result.waterDataShape()))
+            return false
+        }
+        val state = result.asJsonObject.text("state")
+        val accepted = state.equals("OK", true)
+        val detail = when {
+            accepted -> ACKNOWLEDGED
+            state.isBlank() -> MISSING_COMMAND_STATE
+            else -> NOT_ACKNOWLEDGED
+        }
+        val status = when (detail) {
+            ACKNOWLEDGED -> DiagnosticStatus.SUCCESS
+            MISSING_COMMAND_STATE -> DiagnosticStatus.INVALID_RESPONSE
+            else -> DiagnosticStatus.UNCONFIRMED
+        }
+        DiagnosticsLog.record(WATER_COMMAND_RESULT, status, details = setOf(detail))
+        return accepted
     }
 
     override suspend fun endWater(device: WaterDevice) {
         val result = post("goods/endWater", mapOf("goodsId" to device.id))
-        if (!result.isJsonPrimitive || !result.asJsonPrimitive.isBoolean || !result.asBoolean)
+        if (!result.isJsonPrimitive || !result.asJsonPrimitive.isBoolean)
+            invalidWaterResult(WATER_STOP_RESULT, "结束用水结果尚未确认，请检查设备并刷新状态", result.waterDataShape())
+        if (!result.asBoolean) {
+            DiagnosticsLog.record(WATER_STOP_RESULT, DiagnosticStatus.UNCONFIRMED, details = setOf(NOT_ACKNOWLEDGED))
             throw ClientError("结束用水结果尚未确认，请检查设备并刷新状态")
+        }
+        DiagnosticsLog.record(WATER_STOP_RESULT, DiagnosticStatus.SUCCESS, details = setOf(ACKNOWLEDGED))
     }
 
     suspend fun waterSettlement(session: WaterSession): LocalOrder? {
-        if (session.identify.isBlank()) throw ClientError("饮水结算编号尚未确认，请稍后刷新")
+        if (session.identify.isBlank()) {
+            DiagnosticsLog.record(WATER_SETTLEMENT_RESULT, DiagnosticStatus.SKIPPED, details = setOf(MISSING_IDENTIFY))
+            throw ClientError("饮水结算编号尚未确认，请稍后刷新")
+        }
         val response = post("order/afterPay/creating", mapOf("orderNo" to session.identify))
-        if (response.isJsonNull) return null
-        if (!response.isJsonObject) throw ClientError("饮水结算数据格式尚未适配")
-        val id = response.asJsonObject.text("orderId")
-        if (id.isBlank()) return null
+        if (!response.isJsonNull && !response.isJsonObject)
+            invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水结算数据格式尚未适配", response.waterDataShape())
+        val id = if (response.isJsonNull) "" else response.asJsonObject.text("orderId")
+        if (id.isBlank()) {
+            DiagnosticsLog.record(WATER_SETTLEMENT_RESULT, DiagnosticStatus.PENDING, details = setOf(BILL_PENDING, response.waterDataShape()))
+            return null
+        }
         val detail = post("order/detail", mapOf("orderId" to id))
-        if (!detail.isJsonObject) throw ClientError("饮水账单详情尚未确认")
+        if (!detail.isJsonObject) invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水账单详情尚未确认", INVALID_BILL, detail.waterDataShape())
         val data = detail.asJsonObject
-        if (data.text("id") != id || data.text("orderNo").isBlank()) throw ClientError("饮水账单编号不一致")
+        if (data.text("id") != id || data.text("orderNo").isBlank())
+            invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水账单编号不一致", BILL_ID_MISMATCH)
         val method = when (data.text("payType")) {
             "2" -> PayMethod.BALANCE
             "13", "15", "103" -> PayMethod.ALIPAY
-            else -> throw ClientError("饮水账单支付方式尚未适配，请在原应用核对")
+            else -> invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水账单支付方式尚未适配，请在原应用核对", BILL_PAYMENT_UNSUPPORTED)
         }
         val expected = session.payment?.method ?: if (!session.recovered) PayMethod.BALANCE else null
-        if (expected != null && method != expected) throw ClientError("饮水账单支付方式发生变化，请先在原应用核对")
+        if (expected != null && method != expected)
+            invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水账单支付方式发生变化，请先在原应用核对", BILL_PAYMENT_MISMATCH)
         val status = data.text("orderStatus").toIntOrNull()?.let { code -> RemoteOrderStatus.entries.firstOrNull { it.wire == code } }
-            ?: throw ClientError("饮水账单状态尚未适配")
-        val order = LocalOrder(session.owner, session.device.name, session.outlet.name, money(data.text("payPrice")),
+            ?: invalidWaterResult(WATER_SETTLEMENT_RESULT, "饮水账单状态尚未适配", INVALID_BILL_STATUS)
+        val amount = try { money(data.text("payPrice")) } catch (error: ClientError) {
+            DiagnosticsLog.record(WATER_SETTLEMENT_RESULT, DiagnosticStatus.INVALID_RESPONSE, details = setOf(INVALID_AMOUNT))
+            throw error
+        }
+        val order = LocalOrder(session.owner, session.device.name, session.outlet.name, amount,
             method, OrderPhase.CREATED, createdAt = session.startedAt, orderId = id,
             orderNo = data.text("orderNo"), syncRequested = true, category = "04")
-        return OrderStates.apply(order, status)
+        return OrderStates.apply(order, status).also {
+            DiagnosticsLog.record(WATER_SETTLEMENT_RESULT, DiagnosticStatus.SUCCESS, details = setOf(BILL_READY))
+        }
     }
 
     suspend fun waterBillPaymentRoute(order: LocalOrder): LocalOrder {

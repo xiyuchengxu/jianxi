@@ -52,4 +52,17 @@
     <string name="diagnostics_clear_confirm_body">"この端末に保存された診断記録を削除します。"</string>
     <string name="diagnostics_clear_confirm">"消去する"</string>
     <string name="diagnostics_clear_cancel">"キャンセル"</string>
+    <string name="diagnostics_trace">操作番号 %1$d</string>
+    <string name="diagnostics_show_more">以前の記録を表示</string>
+    <string name="diagnostics_op_water_action">給水操作</string>
+    <string name="diagnostics_op_water_session_state">給水セッションの状態</string>
+    <string name="diagnostics_op_water_status_decode">給水状態の解析</string>
+    <string name="diagnostics_op_water_start_result">給水開始結果の確認</string>
+    <string name="diagnostics_op_water_command_result">機器コマンド結果の確認</string>
+    <string name="diagnostics_op_water_stop_result">給水停止結果の確認</string>
+    <string name="diagnostics_op_water_settlement_result">給水精算結果の確認</string>
+    <string name="diagnostics_status_started">開始</string>
+    <string name="diagnostics_status_skipped">スキップ</string>
+    <string name="diagnostics_status_unconfirmed">未確認</string>
+    <string name="diagnostics_status_pending">待機中</string>
 </resources>

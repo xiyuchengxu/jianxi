@@ -46,7 +46,8 @@ internal fun DiagnosticsScreen() {
     val exportModel: DiagnosticsExportViewModel = viewModel()
     val exportState by exportModel.state.collectAsStateWithLifecycle()
     // Only the outstanding picker request is saved. The ViewModel owns any returned URI/write job.
-    var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExport by rememberSaveable { mutableStateOf<Long?>(null) }
+    var visibleCount by rememberSaveable { mutableStateOf(30) }
     val exporting = pendingExport != null || exportState.writing
     val exportMessage = when (exportState.result) {
         DiagnosticsExportResult.SAVED -> R.string.diagnostics_export_done
@@ -55,9 +56,9 @@ internal fun DiagnosticsScreen() {
     }
     var clearConfirmation by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val snapshot = pendingExport
+        val cutoff = pendingExport
         pendingExport = null
-        if (uri != null && snapshot != null) exportModel.export(uri, snapshot)
+        if (cutoff != null) exportModel.finishPicker(uri, cutoff)
     }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -65,8 +66,7 @@ internal fun DiagnosticsScreen() {
             modifier = Modifier.wallpaperTextBacking(), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppButton(onClick = {
-                pendingExport = DiagnosticsLog.exportText()
-                exportModel.clearResult()
+                pendingExport = exportModel.preparePicker()
                 try {
                     launcher.launch("jianxi-diagnostics.txt")
                 } catch (_: Exception) {
@@ -96,7 +96,7 @@ internal fun DiagnosticsScreen() {
                 } else {
                     val format = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", AppStrings.locale())
                         .withZone(ZoneId.systemDefault())
-                    entries.asReversed().forEachIndexed { index, value ->
+                    entries.asReversed().take(visibleCount).forEachIndexed { index, value ->
                         if (index > 0) HorizontalDivider()
                         Column(Modifier.controlGlyphContrast(colors.onSurface), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(format.format(Instant.ofEpochMilli(value.timeMs)),
@@ -112,7 +112,17 @@ internal fun DiagnosticsScreen() {
                                 Text(appText(R.string.diagnostics_error_code, it),
                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             }
+                            value.trace?.let {
+                                Text(appText(R.string.diagnostics_trace, it), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (value.details.isNotEmpty()) {
+                                Text(value.details.sorted().joinToString(" · ") { it.name },
+                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
                         }
+                    }
+                    if (entries.size > visibleCount) AppTextButton(onClick = { visibleCount += 30 }) {
+                        Text(appText(R.string.diagnostics_show_more))
                     }
                 }
             }
@@ -125,6 +135,7 @@ internal fun DiagnosticsScreen() {
         confirmButton = {
             AppTextButton(onClick = {
                 DiagnosticsLog.clear()
+                visibleCount = 30
                 exportModel.clearResult()
                 clearConfirmation = false
             }, modifier = Modifier.testTag("diagnosticsClearConfirm")) {
@@ -167,6 +178,13 @@ private val DiagnosticOperation.label: Int get() = when (this) {
     DiagnosticOperation.WATER_STOP -> R.string.diagnostics_op_water_stop
     DiagnosticOperation.WATER_COMMAND_QUERY -> R.string.diagnostics_op_water_command_query
     DiagnosticOperation.WATER_SETTLEMENT -> R.string.diagnostics_op_water_settlement
+    DiagnosticOperation.WATER_ACTION -> R.string.diagnostics_op_water_action
+    DiagnosticOperation.WATER_SESSION_STATE -> R.string.diagnostics_op_water_session_state
+    DiagnosticOperation.WATER_STATUS_DECODE -> R.string.diagnostics_op_water_status_decode
+    DiagnosticOperation.WATER_START_RESULT -> R.string.diagnostics_op_water_start_result
+    DiagnosticOperation.WATER_COMMAND_RESULT -> R.string.diagnostics_op_water_command_result
+    DiagnosticOperation.WATER_STOP_RESULT -> R.string.diagnostics_op_water_stop_result
+    DiagnosticOperation.WATER_SETTLEMENT_RESULT -> R.string.diagnostics_op_water_settlement_result
     DiagnosticOperation.AUTHORIZATION_QUERY -> R.string.diagnostics_op_authorization_query
     DiagnosticOperation.AUTHORIZATION_OPEN -> R.string.diagnostics_op_authorization_open
 }
@@ -180,4 +198,8 @@ private val DiagnosticStatus.label: Int get() = when (this) {
     DiagnosticStatus.CANCELLED -> R.string.diagnostics_status_cancelled
     DiagnosticStatus.HTTP_ERROR -> R.string.diagnostics_status_http_error
     DiagnosticStatus.FAILED -> R.string.diagnostics_status_failed
+    DiagnosticStatus.STARTED -> R.string.diagnostics_status_started
+    DiagnosticStatus.SKIPPED -> R.string.diagnostics_status_skipped
+    DiagnosticStatus.UNCONFIRMED -> R.string.diagnostics_status_unconfirmed
+    DiagnosticStatus.PENDING -> R.string.diagnostics_status_pending
 }

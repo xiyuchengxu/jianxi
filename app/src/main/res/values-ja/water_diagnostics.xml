@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="water_status_stale" formatted="false">"前回の記録 · 現在の状態は未確認です"</string>
+    <string name="water_last_report_fault" formatted="false">"前回の照会で機器の異常が報告されました"</string>
+    <string name="water_stop_verify_on_machine" formatted="false">"アプリから停止するには、利用者があなたであることをプラットフォームで確認する必要があります。水が出続けている場合は、本体の停止ボタンを押してください。"</string>
+    <string name="water_check_order_after_fault" formatted="false">"水が止まったことを確認し、胖乖生活で今回の注文を確認してください。水が止まらない場合や請求に誤りがある場合は、機器の運営事業者にご連絡ください。"</string>
+    <string name="water_usage_fault" formatted="false">"今回の給水について異常が報告されました"</string>
+    <string name="water_fault_outlet_idle" formatted="false">"給水口は現在空いています"</string>
+    <string name="water_archive_action" formatted="false">"異常記録を保管して機器を選び直す"</string>
+    <string name="water_archive_prompt" formatted="false">"まず給水機で水が止まったことを確認してください。簡洗が給水口の状態を再度照会し、まだ空いている場合に端末内の記録を「注文 → 給水」に移します。料金は胖乖生活の請求を確認してください。"</string>
+    <string name="water_archive_confirm" formatted="false">"止水を確認して記録を保管"</string>
+    <string name="water_archive_done" formatted="false">"端末内の記録を保管しました。機器を選び直せます。"</string>
+    <string name="water_archive_changed" formatted="false">"記録または給水口の状態が変わりました。更新して確認してください。"</string>
+    <string name="water_archive_checking" formatted="false">"給水口の状態を再確認中"</string>
+    <string name="water_archive_history" formatted="false">"端末内の給水異常記録"</string>
+    <string name="water_archive_history_note" formatted="false">"端末内の記録を保管しました。料金はサービス側の請求で確認してください。"</string>
+</resources>

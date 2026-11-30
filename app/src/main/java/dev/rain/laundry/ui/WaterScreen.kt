@@ -27,11 +27,13 @@ internal fun WaterScreen(
     state: UiState, scan: () -> Unit, paste: () -> Unit, select: (WaterOutlet) -> Unit,
     start: () -> Unit, finish: () -> Unit, refresh: () -> Unit, orders: () -> Unit,
     selectPayment: (WaterPayRoute) -> Unit = {}, openSavedDevices: (SavedDeviceKind) -> Unit = {},
-    scannerEnabled: Boolean = true
+    scannerEnabled: Boolean = true, archiveFault: (WaterSession) -> Unit = {}
 ) {
     val device = state.waterDevice
     val outlet = state.waterOutlet
-    val session = state.waterSession?.takeIf { it.device.id == device?.id && it.outlet.id == outlet?.id }
+    val session = state.waterSession?.takeIf {
+        it.device.id == device?.id && it.outlet.id == outlet?.id && it.phase != WaterPhase.ARCHIVED_FAULT
+    }
     val active = session?.active == true
     val authorizationPending = state.waterAuthorizationPending
     val payment = if (active) session?.payment ?: if (session?.recovered == true) null else WaterPayRoute.BALANCE
@@ -66,8 +68,9 @@ internal fun WaterScreen(
         val title = when {
             session?.phase == WaterPhase.SETTLING -> appText(R.string.msg_5f386787584a)
             session?.phase == WaterPhase.ENDED -> appText(R.string.msg_9ff5a9563ee2)
+            active && state.waterStatus?.status == 6 -> appText(
+                if (state.waterStatusStale) R.string.water_last_report_fault else R.string.water_usage_fault)
             device.error.isNotBlank() -> appText(R.string.msg_c8592490c32d)
-            active && state.waterStatus?.status == 6 -> appText(R.string.msg_055ff46ac059)
             session?.phase == WaterPhase.ENDING -> appText(R.string.msg_15d2dda731b4)
             session?.phase == WaterPhase.USING -> appText(R.string.msg_5bdb9263878d)
             session?.phase in setOf(WaterPhase.STARTING, WaterPhase.WAITING) -> appText(R.string.msg_79cea7bbcb4f)
@@ -80,7 +83,14 @@ internal fun WaterScreen(
         }
         AppCard(controlId = "water.device.card", shape = appShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.waterStatusStale && (state.waterStatus != null || session != null)) {
+                    Text(appText(R.string.water_status_stale), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(title, style = MaterialTheme.typography.titleLarge)
+                if (active && !state.waterStatusStale && state.waterStatus?.idleAfterFault == true) {
+                    Text(appText(R.string.water_fault_outlet_idle), style = MaterialTheme.typography.bodyMedium)
+                }
                 Text(appText(R.string.msg_845461671a4e , payment?.title?.let(::localizedMessage) ?: appText(R.string.msg_33df16b4afab)), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (active || !session?.amount.isNullOrBlank()) {
                     Text(session?.amount?.takeIf { it.isNotBlank() }?.let { "¥$it" } ?: appText(R.string.msg_6c61dc3a5f3d),
@@ -89,7 +99,36 @@ internal fun WaterScreen(
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (active && session?.phase !in setOf(WaterPhase.SETTLING, WaterPhase.ENDED)) {
-                    Text(appText(R.string.msg_0841fa3cbaff), style = MaterialTheme.typography.bodySmall)
+                    val unconfirmed = state.waterStatusStale || session?.phase == WaterPhase.UNKNOWN || state.waterStatus?.status == 6
+                    val stopHint = when {
+                        !device.supportAppFinish -> R.string.msg_321554ba3c42
+                        unconfirmed -> R.string.water_stop_verify_on_machine
+                        else -> R.string.msg_0841fa3cbaff
+                    }
+                    Text(appText(stopHint), style = MaterialTheme.typography.bodySmall)
+                    if (unconfirmed) Text(appText(R.string.water_check_order_after_fault), style = MaterialTheme.typography.bodySmall)
+                }
+                if (session != null && state.canArchiveWaterFault) {
+                    var target by remember(session.owner, session.device.id, session.outlet.id, session.startedAt) {
+                        mutableStateOf<WaterSession?>(null)
+                    }
+                    AppOutlinedButton(controlId = "water.archive.fault", onClick = { target = session },
+                        enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text(appText(R.string.water_archive_action))
+                    }
+                    target?.let { original ->
+                        AlertDialog(onDismissRequest = { target = null },
+                            title = { Text(appText(R.string.water_archive_action)) },
+                            text = { Text(appText(R.string.water_archive_prompt)) },
+                            confirmButton = {
+                                AppTextButton(onClick = { target = null; archiveFault(original) }, enabled = !state.busy) {
+                                    Text(appText(R.string.water_archive_confirm))
+                                }
+                            },
+                            dismissButton = {
+                                AppTextButton(onClick = { target = null }) { Text(appText(R.string.msg_2cd0f3be8738)) }
+                            })
+                    }
                 }
             }
         }
@@ -152,10 +191,6 @@ internal fun WaterScreen(
                 Icon(Icons.Outlined.StopCircle, null); Spacer(Modifier.width(8.dp)); Text(appText(R.string.msg_9055c1d4ca6f))
             }
         }
-        if (active && !device.supportAppFinish) Text(appText(R.string.msg_321554ba3c42),
-            modifier = Modifier.wallpaperTextBacking(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (active && session?.phase == WaterPhase.UNKNOWN) Text(appText(R.string.msg_4167b9536d27),
-            modifier = Modifier.wallpaperTextBacking(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         AppOutlinedButton(controlId = "water.refresh", onClick = refresh, enabled = !state.busy && !authorizationPending, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Icon(Icons.Outlined.Refresh, null); Spacer(Modifier.width(8.dp)); Text(appText(R.string.msg_083c5e6e61a7))
         }

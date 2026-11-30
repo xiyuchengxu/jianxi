@@ -286,16 +286,11 @@ private fun LaundryContent(vm: LaundryViewModel, onScan: () -> Unit, onPay: () -
                                                 if (!vm.state.value.loggedIn) settingsOpen = false
                                             }) else null)
                                         AppScreen.DIAGNOSTICS -> DiagnosticsScreen()
-                                        AppScreen.NOTIFICATIONS -> NotificationSettingsScreen(
-                                            state.laundryProgressError, state.cloudReminder,
-                                            state.loggedIn, vm::bindCloudReminder,
-                                            vm::refreshCloudStatus, vm::retryCloudSync,
-                                            vm::unbindCloudReminder, vm::reauthorizeCloudReminder,
-                                            vm::updateCloudNotificationCode, vm::testCloudNotification,
-                                            vm::enableCloudDeviceAssisted)
+                                        AppScreen.NOTIFICATIONS -> NotificationSettingsScreen(state.laundryProgressError)
                                         AppScreen.WATER -> WaterScreen(state, onScan, { inputOpen = true }, vm::selectWaterOutlet,
                                             onWaterStart, vm::endWater, { vm.refreshWater() }, { vm.navigate(Page.ORDERS) },
-                                            vm::selectWaterPayment, openSavedDevices, scannerEnabled = settings.scannerEnabled)
+                                            vm::selectWaterPayment, openSavedDevices, scannerEnabled = settings.scannerEnabled,
+                                            archiveFault = vm::archiveWaterFault)
                                         AppScreen.DEVICE -> DeviceScreen(state, vm::selectMode, vm::selectDryerDuration, vm::preview)
                                         AppScreen.CHECKOUT -> CheckoutScreen(state, vm::selectPayment, onPay)
                                         AppScreen.ORDERS -> OrdersScreen(state, { vm.refreshOrder(it) }, { vm.resumePayment(it) }, { vm.cancelOrder(it) }, openWater)
@@ -541,13 +536,14 @@ private fun CheckoutScreen(state: UiState, choose: (PayRoute) -> Unit, pay: () -
 private enum class OrderGroup(val label: String) { ALL("全部"), LAUNDRY("洗衣"), DRYER("烘干"), WATER("饮水") }
 
 @Composable
-private fun OrdersScreen(
+internal fun OrdersScreen(
     state: UiState, refresh: (LocalOrder) -> Unit, resume: (LocalOrder) -> Unit,
     cancel: (LocalOrder) -> Unit, water: () -> Unit
 ) {
     var group by rememberSaveable { mutableStateOf(OrderGroup.ALL) }
     var cancelTarget by remember { mutableStateOf<LocalOrder?>(null) }
-    val owner = state.orderHistory.firstOrNull()?.owner ?: state.order?.owner ?: state.waterSession?.owner.orEmpty()
+    val owner = state.orderHistory.firstOrNull()?.owner ?: state.order?.owner ?: state.waterSession?.owner
+        ?: state.archivedWaterFaults.firstOrNull()?.owner.orEmpty()
     // The pointer / legacy settlement are migration fallbacks. Saved history has the latest bill state.
     val history = OrderHistory.merge(owner,
         listOfNotNull(state.waterSession?.settlementOrder, state.order) + state.orderHistory)
@@ -561,7 +557,9 @@ private fun OrdersScreen(
     LaunchedEffect(history.any { it.isLaundry && it.phase == OrderPhase.PAID }) {
         while (isActive) { clock = System.currentTimeMillis(); delay(1000) }
     }
-    val session = state.waterSession
+    val session = state.waterSession?.takeUnless { it.phase == WaterPhase.ARCHIVED_FAULT }
+    val showWater = group == OrderGroup.ALL || group == OrderGroup.WATER
+    val archivedFaults = state.archivedWaterFaults.filter { it.owner == owner && it.phase == WaterPhase.ARCHIVED_FAULT }
     val pendingOutsideHistory = state.order?.takeIf { current ->
         !current.phase.finished && history.none { OrderHistory.sameOrder(it, current) }
     }
@@ -596,7 +594,7 @@ private fun OrdersScreen(
             { refresh(pending) }, { resume(pending) }, { cancelTarget = pending }, clock)
     }
 
-    if (history.isEmpty() && session == null && pendingOutsideHistory == null) {
+    if (history.isEmpty() && session == null && pendingOutsideHistory == null && (!showWater || archivedFaults.isEmpty())) {
         Spacer(Modifier.height(20.dp)); HeroIcon(Icons.AutoMirrored.Outlined.ReceiptLong)
         Text(when (group) {
             OrderGroup.WATER -> appText(R.string.msg_a0aa4b780049)
@@ -636,14 +634,31 @@ private fun OrdersScreen(
             modifier = Modifier.wallpaperTextBacking(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         else records(laundry)
     }
-    if (group != OrderGroup.LAUNDRY && group != OrderGroup.DRYER) {
+    if (showWater) {
         val bills = history.filter { it.isWater }
         OrderGroupHeader(Icons.Outlined.WaterDrop, appText(R.string.msg_6edae041a323), appText(R.string.msg_1f405289ff28 , bills.size))
         // A running session is separate from the 20 order records and is the only restorable entry.
         if (session != null && (session.active || bills.isEmpty())) WaterSessionEntry(session, water)
-        if (bills.isEmpty() && session == null) Text(appText(R.string.msg_822a8903fcb0),
+        if (bills.isEmpty() && session == null && archivedFaults.isEmpty()) Text(appText(R.string.msg_822a8903fcb0),
             modifier = Modifier.wallpaperTextBacking(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         else records(bills)
+        if (archivedFaults.isNotEmpty()) {
+            Text(appText(R.string.water_archive_history), modifier = Modifier.wallpaperTextBacking(),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            archivedFaults.forEach { fault ->
+                val identity = "${fault.owner}\u0000${fault.device.id}\u0000${fault.outlet.id}\u0000${fault.startedAt}"
+                key(identity) {
+                    AppCard(controlId = privateControlId("orders.water.archived", identity), shape = appShape(24.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${fault.device.name} · ${fault.outlet.name}", style = MaterialTheme.typography.titleMedium, localize = false)
+                            Text(SimpleDateFormat("yyyy-MM-dd HH:mm", AppStrings.locale()).format(Date(fault.startedAt)),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, localize = false)
+                            Text(appText(R.string.water_archive_history_note), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
     }
     if (group != OrderGroup.LAUNDRY && group != OrderGroup.WATER) {
         val dryerOrders = history.filter { it.isDryer }

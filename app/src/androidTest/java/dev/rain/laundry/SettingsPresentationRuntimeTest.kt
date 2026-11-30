@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.rain.laundry.cloud.CloudReminderUiState
 import dev.rain.laundry.core.SavedDevice
 import dev.rain.laundry.core.SavedDeviceKind
 import dev.rain.laundry.i18n.AppLanguage
@@ -110,28 +109,21 @@ class SettingsPresentationRuntimeTest {
         assertEquals(DesignStyle.MIUIX, latest.get().designStyle)
     }
 
-    @Test fun originalCloudControlsAndUncheckedConsentAreVisible() = withGate { scenario ->
-        val calls = AtomicInteger()
+    @Test fun notificationSettingsShowsLocalRemindersAndHidesCloudControls() = withGate { scenario ->
+        val endOfSettings = "end-of-notification-settings"
         mount(scenario) {
-            CloudReminderSettings(CloudReminderUiState(), true,
-                { _, _, _, _ -> calls.incrementAndGet() },
-                { calls.incrementAndGet() }, { calls.incrementAndGet() },
-                { calls.incrementAndGet() }, { calls.incrementAndGet() },
-                { calls.incrementAndGet() }, { calls.incrementAndGet() })
+            NotificationSettingsScreen(null)
+            androidx.compose.material3.Text(endOfSettings)
         }
-        awaitNode { it.isEditable }
-        capture("cloud-restored.png")
-        var consent = find { it.isCheckable }
-        repeat(6) {
-            if (consent == null) {
-                find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                SystemClock.sleep(350)
-                consent = find { it.isCheckable }
-            }
+        awaitNode { it.text?.contains(appText(R.string.msg_13c5cfb46dc9)) == true }
+        val cloudLabels = listOf(R.string.cloud_title, R.string.cloud_pairing_code, R.string.cloud_bind)
+            .map { appText(it) }
+        await {
+            assertNull(find { node -> cloudLabels.any { node.text?.contains(it) == true } })
+            val atEnd = find { it.isVisibleToUser && it.text?.toString() == endOfSettings } != null
+            if (!atEnd) find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            atEnd
         }
-        assertNotNull(consent)
-        assertFalse(requireNotNull(consent).isChecked)
-        assertEquals(0, calls.get())
     }
 
     private fun mount(scenario: ActivityScenario<MainActivity>, content: @Composable () -> Unit) {

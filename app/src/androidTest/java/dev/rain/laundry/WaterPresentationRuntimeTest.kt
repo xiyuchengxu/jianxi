@@ -11,6 +11,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.rain.laundry.core.*
 import dev.rain.laundry.data.LaundryApi
 import dev.rain.laundry.data.SessionVault
+import dev.rain.laundry.diagnostics.DiagnosticDetail
+import dev.rain.laundry.diagnostics.DiagnosticOperation
+import dev.rain.laundry.diagnostics.DiagnosticStatus
+import dev.rain.laundry.diagnostics.DiagnosticsLog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.*
@@ -76,6 +80,66 @@ class WaterPresentationRuntimeTest {
         assertFalse(fixture.calls.contains("/goods/water/unlock"))
     }
 
+    @Test fun missingStatusKeepsTheFaultAndLinksTheRefreshAndStopEvidence() = withFixture(WaterPhase.UNKNOWN) { fixture ->
+        fixture.releaseFirstRead.countDown()
+        fixture.statusReply = "null"
+        instrumentation.runOnMainSync {
+            fixture.vm.openWaterSession()
+            fixture.vm.refreshWater()
+        }
+        fun completedAction(action: DiagnosticDetail, result: DiagnosticStatus) = DiagnosticsLog.entries.value.lastOrNull {
+            it.operation == DiagnosticOperation.WATER_ACTION && action in it.details && it.status == result
+        }
+        await { !fixture.vm.state.value.busy && fixture.vm.state.value.waterUpdateError != null }
+        val stale = fixture.vm.state.value
+        assertTrue(stale.waterStatusStale)
+        assertEquals(6, stale.waterStatus?.status)
+        assertEquals(WaterPhase.UNKNOWN, stale.waterSession?.phase)
+        val refresh = requireNotNull(completedAction(DiagnosticDetail.REFRESH_MANUAL, DiagnosticStatus.INVALID_RESPONSE))
+        assertNotNull(refresh.trace)
+        val trace = DiagnosticsLog.entries.value.filter { it.trace == refresh.trace }
+        assertTrue(trace.any { it.operation == DiagnosticOperation.WATER_QUERY && it.status == DiagnosticStatus.SUCCESS })
+        assertTrue(trace.any { it.operation == DiagnosticOperation.WATER_STATUS_DECODE && DiagnosticDetail.DATA_NULL in it.details })
+        assertTrue(DiagnosticDetail.REMOTE_STOP_OWNERSHIP_UNCONFIRMED in refresh.details)
+
+        instrumentation.runOnMainSync { fixture.vm.endWater() }
+        await { !fixture.vm.state.value.busy }
+        val stop = requireNotNull(completedAction(DiagnosticDetail.STOP_CONFIRMED, DiagnosticStatus.INVALID_RESPONSE))
+        assertNotEquals(refresh.trace, stop.trace)
+        assertTrue(fixture.calls.all { it == "/goods/water/sync" })
+
+        fixture.statusReply = """{"status":2,"workStatus":2}"""
+        instrumentation.runOnMainSync { fixture.vm.refreshWater() }
+        await { !fixture.vm.state.value.busy && fixture.vm.state.value.waterSession?.phase == WaterPhase.USING }
+        assertNull(fixture.vm.state.value.waterUpdateError)
+        assertFalse(fixture.vm.state.value.waterStatusStale)
+        assertTrue(fixture.calls.all { it == "/goods/water/sync" })
+    }
+
+    @Test fun restoredIdleFaultUnlocksDeviceSelectionOnlyAfterConfirmationAndAFreshRead() = withFixture(WaterPhase.UNKNOWN) { fixture ->
+        fixture.releaseFirstRead.countDown()
+        fixture.statusReply = """{"status":6,"workStatus":1}"""
+        instrumentation.runOnMainSync { fixture.vm.openWaterSession() }
+        assertFalse(fixture.vm.state.value.canArchiveWaterFault)
+        instrumentation.runOnMainSync { fixture.vm.refreshWater() }
+        await { !fixture.vm.state.value.busy && fixture.vm.state.value.canArchiveWaterFault }
+        val expected = requireNotNull(fixture.vm.state.value.waterSession)
+        assertTrue(expected.active)
+        instrumentation.runOnMainSync { fixture.vm.archiveWaterFault(expected) }
+        await { !fixture.vm.state.value.busy && fixture.vm.state.value.waterSession?.phase == WaterPhase.ARCHIVED_FAULT }
+        val state = fixture.vm.state.value
+        assertNull(state.waterDevice)
+        assertNull(state.waterOutlet)
+        assertFalse(state.canArchiveWaterFault)
+        assertTrue(state.orderHistory.isEmpty())
+        assertTrue(expected.sameAttempt(state.archivedWaterFaults.single()))
+        assertEquals(WaterPhase.ARCHIVED_FAULT, fixture.vault.water()?.phase)
+        assertTrue(expected.sameAttempt(fixture.vault.archivedWaterFaults().single()))
+        instrumentation.runOnMainSync { fixture.vm.openWaterSession() }
+        assertNull(fixture.vm.state.value.waterDevice)
+        assertEquals(listOf("/goods/water/sync", "/goods/water/sync"), fixture.calls.toList())
+    }
+
     private inner class Fixture(phase: WaterPhase) {
         val vault = SessionVault(context).apply { login("presentation-runtime-owner", "fixture-token") }
         val calls = CopyOnWriteArrayList<String>()
@@ -84,6 +148,7 @@ class WaterPresentationRuntimeTest {
         private val reads = AtomicInteger()
         private val store = ViewModelStore()
         @Volatile private var stopped = false
+        @Volatile var statusReply: String? = null
         lateinit var vm: LaundryViewModel
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -96,7 +161,7 @@ class WaterPresentationRuntimeTest {
                         firstReadEntered.countDown()
                         check(releaseFirstRead.await(10, TimeUnit.SECONDS)) { "Local response gate timed out" }
                     }
-                    if (wasStopped) """{"status":3,"workStatus":1,"identify":"presentation-usage","amount":"0.15"}"""
+                    statusReply ?: if (wasStopped) """{"status":3,"workStatus":1,"identify":"presentation-usage","amount":"0.15"}"""
                     else """{"status":2,"workStatus":2,"identify":"presentation-usage","amount":"0.12"}"""
                 }
                 "/goods/endWater" -> { stopped = true; "true" }
@@ -109,7 +174,8 @@ class WaterPresentationRuntimeTest {
         }.build()
 
         init {
-            val status = WaterStatus(if (phase == WaterPhase.ENDED) 3 else 2, if (phase == WaterPhase.ENDED) 1 else 2,
+            val status = WaterStatus(when (phase) { WaterPhase.ENDED -> 3; WaterPhase.UNKNOWN -> 6; else -> 2 },
+                if (phase == WaterPhase.ENDED) 1 else 2,
                 "0.12", "presentation-usage")
             vault.saveWater(WaterSession(vault.owner(), device, outlet, phase, identify = "presentation-usage",
                 lastStatus = status, observedRunning = true, payment = WaterPayRoute.BALANCE))

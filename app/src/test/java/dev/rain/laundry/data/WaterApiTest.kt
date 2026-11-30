@@ -1,7 +1,13 @@
 package dev.rain.laundry.data
 
 import com.google.gson.JsonParser
+import dev.rain.laundry.UiState
 import dev.rain.laundry.core.*
+import dev.rain.laundry.diagnostics.DiagnosticDetail.*
+import dev.rain.laundry.diagnostics.DiagnosticOperation.*
+import dev.rain.laundry.diagnostics.DiagnosticStatus.*
+import dev.rain.laundry.diagnostics.DiagnosticsLog
+import dev.rain.laundry.diagnostics.traceWaterAction
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -29,6 +35,178 @@ class WaterApiTest {
     private fun reply(data: String) { server.enqueue(MockResponse().setBody("""{"code":0,"data":$data}""")) }
     private fun fields(request: RecordedRequest) = request.body.readUtf8().split('&').associate {
         URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8")
+    }
+
+    @Test fun repeatedIdleFaultCanBeArchivedOnlyAfterAnotherReadWithoutStartingStoppingOrBilling() = runTest {
+        val fault = """{"status":6,"workStatus":1}"""
+        var session = WaterSession("fixture-owner", device, outlet, WaterPhase.UNKNOWN,
+            orderNo = "previous-attempt", msgId = "previous-command", amount = "0.13")
+        val workflow = WaterWorkflow(api, { session }, { session = it })
+        repeat(19) {
+            reply(fault)
+            session = WaterRules.apply(session, api.waterStatus(outlet))
+            assertTrue(session.active)
+        }
+        val selection = UiState(loggedIn = true, waterDevice = device, waterOutlet = outlet,
+            waterSession = session, waterStatus = session.lastStatus)
+        assertTrue(selection.canArchiveWaterFault)
+        assertFalse(selection.copy(waterStatusStale = true).canArchiveWaterFault)
+        assertFalse(selection.copy(loggedIn = false).canArchiveWaterFault)
+        assertFalse(selection.copy(waterOutlet = outlet.copy(id = "different")).canArchiveWaterFault)
+        val before = session
+        reply(fault)
+        assertTrue(workflow.archiveIdleFault(before) { true })
+        assertEquals(WaterPhase.ARCHIVED_FAULT, session.phase)
+        assertFalse(session.active)
+        assertEquals(before.orderNo, session.orderNo)
+        assertEquals(before.msgId, session.msgId)
+        assertEquals("0.13", session.amount)
+        assertNull(session.settlementOrder)
+        assertFalse(workflow.archiveIdleFault(before) { true })
+        assertEquals(20, server.requestCount)
+        repeat(20) { assertEquals("/goods/water/sync", server.takeRequest().path) }
+    }
+
+    @Test fun recheckRejectsChangedOccupancyMissingPayloadAndObsoleteAttempts() = runTest {
+        val fault = WaterSession("fixture-owner", device, outlet, WaterPhase.UNKNOWN, lastStatus = WaterStatus(6, 1))
+        var session = fault
+        val workflow = WaterWorkflow(api, { session }, { session = it })
+        for (contents in listOf("""{"status":6,"workStatus":2}""", """{"status":6,"workStatus":3}""",
+            """{"status":6}""", """{"status":2,"workStatus":2}""")) {
+            session = fault
+            reply(contents)
+            assertFalse(workflow.archiveIdleFault(fault) { true })
+            assertTrue(session.active)
+            assertFalse(session.canArchiveIdleFault)
+        }
+        session = fault
+        reply("null")
+        assertTrue(runCatching { workflow.archiveIdleFault(fault) { true } }.exceptionOrNull() is InvalidWaterStatus)
+        assertEquals(fault, session)
+        assertFalse(workflow.archiveIdleFault(fault.copy(startedAt = fault.startedAt + 1)) { true })
+        assertFalse(workflow.archiveIdleFault(fault) { false })
+        // Replace the attempt while the otherwise valid reply is in flight.
+        val replacement = fault.copy(startedAt = fault.startedAt + 1)
+        val changed = object : WaterGateway by api {
+            override suspend fun waterStatus(outlet: WaterOutlet) = api.waterStatus(outlet).also { session = replacement }
+        }
+        reply("""{"status":6,"workStatus":1}""")
+        assertFalse(WaterWorkflow(changed, { session }, { session = it }).archiveIdleFault(fault) { true })
+        assertEquals(replacement, session)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test fun cachedFaultAndMissingStatusExplainWhyNoStopCommandWasSent() = runTest {
+        var session = WaterSession("fixture-owner", device, outlet, WaterPhase.UNKNOWN, lastStatus = WaterStatus(6, 2))
+        val workflow = WaterWorkflow(api, { session }, { session = it })
+        val screen = UiState(waterDevice = device, waterOutlet = outlet, waterSession = session,
+            waterStatus = session.lastStatus, waterStatusStale = true)
+        reply("null")
+        val error = runCatching {
+            traceWaterAction(STOP_CONFIRMED, { screen }) { workflow.finish() }
+        }.exceptionOrNull()
+        assertEquals("饮水状态尚未确认，请稍后刷新", error?.message)
+        assertEquals(WaterPhase.UNKNOWN, session.phase)
+        assertEquals(1, server.requestCount)
+        assertEquals("/goods/water/sync", server.takeRequest().path)
+        val end = DiagnosticsLog.entries.value.last()
+        assertNotNull(end.trace)
+        val events = DiagnosticsLog.entries.value.filter { it.trace == end.trace }
+        assertEquals(listOf(WATER_ACTION, WATER_QUERY, WATER_STATUS_DECODE, WATER_ACTION), events.map { it.operation })
+        assertEquals(listOf(STARTED, SUCCESS, INVALID_RESPONSE, INVALID_RESPONSE), events.map { it.status })
+        assertEquals(setOf(DATA_NULL), events[2].details)
+        assertTrue(end.details.containsAll(setOf(STOP_CONFIRMED, CACHED_STATUS, PHASE_UNKNOWN, REMOTE_STOP_OWNERSHIP_UNCONFIRMED)))
+    }
+
+    @Test fun successfulEnvelopeCanStillHaveUnusableWaterDataAndRecordsOnlyItsShape() = runTest {
+        val malformed = listOf(
+            """{"code":0}""" to setOf(DATA_NULL),
+            """{"code":0,"data":null}""" to setOf(DATA_NULL),
+            """{"code":0,"data":[]}""" to setOf(DATA_ARRAY),
+            """{"code":0,"data":"private-fixture-string"}""" to setOf(DATA_STRING),
+            """{"code":0,"data":true}""" to setOf(DATA_BOOLEAN),
+            """{"code":0,"data":9}""" to setOf(DATA_NUMBER),
+            """{"code":0,"data":{"status":99}}""" to setOf(INVALID_STATUS, DATA_NUMBER),
+            """{"code":0,"data":{"status":2,"workStatus":4}}""" to setOf(INVALID_WORK_STATUS, DATA_NUMBER),
+            """{"code":0,"data":{"status":2,"workStatus":2,"amount":"secret-amount"}}""" to setOf(INVALID_AMOUNT, DATA_STRING)
+        )
+        for ((body, expected) in malformed) {
+            val trace = DiagnosticsLog.nextTrace()
+            server.enqueue(MockResponse().setBody(body))
+            val error = runCatching { DiagnosticsLog.withTrace(trace) { api.waterStatus(outlet) } }.exceptionOrNull()
+            assertTrue(error is ClientError)
+            val events = DiagnosticsLog.entries.value.filter { it.trace == trace }
+            assertEquals(listOf(WATER_QUERY, WATER_STATUS_DECODE), events.map { it.operation })
+            assertEquals(listOf(SUCCESS, INVALID_RESPONSE), events.map { it.status })
+            assertNotNull(events.first().durationMs)
+            assertEquals(expected, events.last().details)
+        }
+        val trace = DiagnosticsLog.nextTrace()
+        reply("""{"status":2,"amount":"0.125","identify":"private-fixture-string"}""")
+        DiagnosticsLog.withTrace(trace) { api.waterStatus(outlet) }
+        val decoded = DiagnosticsLog.entries.value.last { it.trace == trace && it.operation == WATER_STATUS_DECODE }
+        assertEquals(SUCCESS, decoded.status)
+        assertEquals(setOf(STATUS_2, WORK_STATUS_0, WORK_STATUS_DEFAULTED, HAS_AMOUNT, HAS_IDENTIFY), decoded.details)
+        assertFalse(DiagnosticsLog.exportText().contains("private-fixture-string"))
+        assertFalse(DiagnosticsLog.exportText().contains("secret-amount"))
+    }
+
+    @Test fun commandAndStopAcknowledgmentsAreDistinctFromTransportSuccess() = runTest {
+        val trace = DiagnosticsLog.nextTrace()
+        DiagnosticsLog.withTrace(trace) {
+            reply("""{"state":"OK"}""")
+            assertTrue(api.waterCommandAccepted("private-command-id"))
+            reply("""{"state":"private-command-state"}""")
+            assertFalse(api.waterCommandAccepted("private-command-id"))
+            reply("{}")
+            assertFalse(api.waterCommandAccepted("private-command-id"))
+            reply("null")
+            assertTrue(runCatching { api.endWater(device) }.exceptionOrNull() is ClientError)
+            reply("false")
+            assertTrue(runCatching { api.endWater(device) }.exceptionOrNull() is ClientError)
+            reply("true")
+            api.endWater(device)
+        }
+        val events = DiagnosticsLog.entries.value.filter { it.trace == trace && it.operation in setOf(WATER_COMMAND_RESULT, WATER_STOP_RESULT) }
+        assertEquals(listOf(SUCCESS, UNCONFIRMED, INVALID_RESPONSE, INVALID_RESPONSE, UNCONFIRMED, SUCCESS), events.map { it.status })
+        assertEquals(listOf(ACKNOWLEDGED, NOT_ACKNOWLEDGED, MISSING_COMMAND_STATE, DATA_NULL, NOT_ACKNOWLEDGED, ACKNOWLEDGED),
+            events.map { it.details.single() })
+        assertFalse(DiagnosticsLog.exportText().contains("private-command"))
+    }
+
+    @Test fun statusTransportFailuresAndUnsentCommandsCannotProduceSuccessResults() = runTest {
+        val trace = DiagnosticsLog.nextTrace()
+        DiagnosticsLog.withTrace(trace) {
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(runCatching { api.waterStatus(outlet) }.exceptionOrNull() is BusinessRejected)
+            server.enqueue(MockResponse().setBody("""{"code":403,"msg":"fixture rejection"}"""))
+            assertTrue(runCatching { api.waterStatus(outlet) }.exceptionOrNull() is BusinessRejected)
+            // The start preflight rejects an empty route list before any unlock or command query.
+            reply("[]")
+            assertTrue(runCatching { api.startWater(device, outlet, LocationFix(0.0, 0.0)) }.exceptionOrNull() is WaterStartNotSent)
+            val noBill = WaterSession("fixture-owner", device, outlet, WaterPhase.SETTLING)
+            assertTrue(runCatching { api.waterSettlement(noBill) }.exceptionOrNull() is ClientError)
+        }
+        val events = DiagnosticsLog.entries.value.filter { it.trace == trace }
+        assertEquals(listOf(WATER_QUERY, WATER_QUERY, WATER_ROUTE, WATER_SETTLEMENT_RESULT), events.map { it.operation })
+        assertEquals(listOf(HTTP_ERROR, REJECTED, SUCCESS, SKIPPED), events.map { it.status })
+        assertEquals(listOf(403, 403), events.take(2).map { it.errorCode })
+        assertEquals(setOf(MISSING_IDENTIFY), events.last().details)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun missingCommandIdAfterUnlockIsRecordedWithoutPublishingTheOrderNumber() = runTest {
+        val trace = DiagnosticsLog.nextTrace()
+        reply("""[{"method":2,"isThird":0,"needOpenFlag":false}]""")
+        reply("null")
+        reply("""{"orderNo":"private-fixture-order"}""")
+        val result = DiagnosticsLog.withTrace(trace) { api.startWater(device, outlet, LocationFix(0.0, 0.0)) }
+        assertTrue(result.verificationIssue is WaterCommandSubmittedUnconfirmed)
+        val event = DiagnosticsLog.entries.value.last { it.trace == trace }
+        assertEquals(WATER_START_RESULT, event.operation)
+        assertEquals(UNCONFIRMED, event.status)
+        assertEquals(setOf(HAS_ORDER_NUMBER, MISSING_COMMAND_ID), event.details)
+        assertFalse(DiagnosticsLog.exportText().contains("private-fixture-order"))
     }
 
     @Test fun scanningRecognizesWaterAndRetainsFractionalRates() = runTest {

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="water_status_stale" formatted="false">"上次记录 · 当前状态待核实"</string>
+    <string name="water_last_report_fault" formatted="false">"平台上次报告设备异常"</string>
+    <string name="water_stop_verify_on_machine" formatted="false">"平台需先确认你正在用水，才能远程结束。若仍在出水，请按机身停止键。"</string>
+    <string name="water_check_order_after_fault" formatted="false">"请确认水流已停，并在胖乖生活核对本次订单。若停不下来或账单异常，请联系设备运营方。"</string>
+    <string name="water_usage_fault" formatted="false">"平台报告本次用水异常"</string>
+    <string name="water_fault_outlet_idle" formatted="false">"出水口当前空闲"</string>
+    <string name="water_archive_action" formatted="false">"退出异常记录，重新选机"</string>
+    <string name="water_archive_prompt" formatted="false">"请先在饮水机旁确认水流已经停止。简洗会再次查询出水口，仍为空闲才会将本机记录移到“订单 → 饮水”。本次费用请在胖乖生活核对。"</string>
+    <string name="water_archive_confirm" formatted="false">"已确认停水，退出记录"</string>
+    <string name="water_archive_done" formatted="false">"本机记录已归档，可以重新选择设备。"</string>
+    <string name="water_archive_changed" formatted="false">"记录或出水口状态已变化。请刷新后核对。"</string>
+    <string name="water_archive_checking" formatted="false">"正在复核出水口状态"</string>
+    <string name="water_archive_history" formatted="false">"本机饮水异常记录"</string>
+    <string name="water_archive_history_note" formatted="false">"已退出本机用水记录，费用以平台账单为准。"</string>
+</resources>

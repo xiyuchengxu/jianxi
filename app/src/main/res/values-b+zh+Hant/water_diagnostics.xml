@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="water_status_stale" formatted="false">"上次紀錄 · 目前狀態待確認"</string>
+    <string name="water_last_report_fault" formatted="false">"平台上次回報設備異常"</string>
+    <string name="water_stop_verify_on_machine" formatted="false">"平台需先確認是你正在用水，才能遠端結束。若仍在出水，請按機身停止鍵。"</string>
+    <string name="water_check_order_after_fault" formatted="false">"請確認水流已停止，並在胖乖生活核對本次訂單。若無法停水或帳單異常，請聯絡設備營運方。"</string>
+    <string name="water_usage_fault" formatted="false">"平台回報本次用水異常"</string>
+    <string name="water_fault_outlet_idle" formatted="false">"出水口目前閒置"</string>
+    <string name="water_archive_action" formatted="false">"離開異常紀錄，重新選機"</string>
+    <string name="water_archive_prompt" formatted="false">"請先在飲水機旁確認水流已停止。簡洗會再次查詢出水口，確認仍為閒置後，才會將本機紀錄移至「訂單 → 飲水」。本次費用請在胖乖生活核對。"</string>
+    <string name="water_archive_confirm" formatted="false">"已確認停水，離開紀錄"</string>
+    <string name="water_archive_done" formatted="false">"本機紀錄已封存，可以重新選擇設備。"</string>
+    <string name="water_archive_changed" formatted="false">"紀錄或出水口狀態已變更。請重新整理後核對。"</string>
+    <string name="water_archive_checking" formatted="false">"正在複查出水口狀態"</string>
+    <string name="water_archive_history" formatted="false">"本機飲水異常紀錄"</string>
+    <string name="water_archive_history_note" formatted="false">"已離開本機用水紀錄，費用以平台帳單為準。"</string>
+</resources>

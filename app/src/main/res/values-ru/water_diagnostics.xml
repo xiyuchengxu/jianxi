@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="water_status_stale" formatted="false">"Последние данные · Текущее состояние ещё не подтверждено"</string>
+    <string name="water_last_report_fault" formatted="false">"При последней проверке платформа сообщила о неисправности"</string>
+    <string name="water_stop_verify_on_machine" formatted="false">"Для удалённой остановки платформа должна подтвердить, что водой пользуетесь именно вы. Если вода ещё течёт, нажмите кнопку остановки на аппарате."</string>
+    <string name="water_check_order_after_fault" formatted="false">"Убедитесь, что вода перестала течь, и проверьте заказ в Pangguai Life. Если вода не останавливается или сумма в счёте неверна, свяжитесь с оператором аппарата."</string>
+    <string name="water_usage_fault" formatted="false">"Платформа сообщила о сбое при подаче воды"</string>
+    <string name="water_fault_outlet_idle" formatted="false">"Точка подачи воды сейчас свободна"</string>
+    <string name="water_archive_action" formatted="false">"Сохранить запись в архив и выбрать аппарат"</string>
+    <string name="water_archive_prompt" formatted="false">"Сначала проверьте на месте, что вода перестала течь. Приложение повторно проверит состояние точки подачи. Если она по-прежнему свободна, локальная запись появится в разделе «Заказы → Вода». Сумму к оплате проверьте в Pangguai Life."</string>
+    <string name="water_archive_confirm" formatted="false">"Вода остановлена. В архив"</string>
+    <string name="water_archive_done" formatted="false">"Запись сохранена в локальном архиве. Можно выбрать аппарат."</string>
+    <string name="water_archive_changed" formatted="false">"Запись или состояние точки подачи изменились. Обновите данные и проверьте снова."</string>
+    <string name="water_archive_checking" formatted="false">"Повторная проверка точки подачи воды"</string>
+    <string name="water_archive_history" formatted="false">"Локальные записи о сбоях подачи воды"</string>
+    <string name="water_archive_history_note" formatted="false">"Запись сохранена в локальном архиве. Итоговую сумму смотрите в счёте платформы."</string>
+</resources>

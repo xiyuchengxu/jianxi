@@ -6,7 +6,9 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import dev.rain.laundry.R
 import dev.rain.laundry.core.*
+import dev.rain.laundry.i18n.appText
 import dev.rain.laundry.notifications.LaundryReminderRecord
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -105,11 +107,62 @@ class SessionVault(context: Context) {
         if (merged != stored) put("orders_" + owner, Gson().toJson(merged))
         return merged
     }
-    fun saveWater(session: WaterSession) { put("water_" + session.owner, Gson().toJson(session)) }
+    fun saveWater(session: WaterSession) = synchronized(orderLock) {
+        val account = session.owner
+        if (account.isBlank() || account != owner() || token().isBlank())
+            throw ClientError(appText(R.string.water_archive_changed))
+        val current = readWater(account)
+        val sameAttempt = session.sameAttempt(current)
+        if (session.phase == WaterPhase.ARCHIVED_FAULT ||
+            (sameAttempt && current?.phase == WaterPhase.ARCHIVED_FAULT) ||
+            (!sameAttempt && readWaterFaults(account).any(session::sameAttempt)))
+            throw ClientError(appText(R.string.water_archive_changed))
+        put("water_$account", Gson().toJson(session))
+    }
     private fun readWater(owner: String): WaterSession? = get("water_" + owner)?.let { raw ->
         runCatching { Gson().fromJson(raw, WaterSession::class.java) }.getOrNull()?.takeIf { it.owner == owner }
     }
-    fun water(): WaterSession? = readWater(owner())
+    fun water(): WaterSession? = synchronized(orderLock) { readWater(owner()) }
+
+    private fun readWaterFaults(account: String): List<WaterSession> {
+        val key = "water_faults_$account"
+        if (!preferences.contains(key)) return emptyList()
+        val raw = get(key) ?: throw ClientError(appText(R.string.msg_10085fb8523f))
+        val records = try {
+            Gson().fromJson<List<WaterSession?>>(raw, object : TypeToken<List<WaterSession?>>() {}.type)
+        } catch (_: RuntimeException) {
+            throw ClientError(appText(R.string.msg_10085fb8523f))
+        } ?: throw ClientError(appText(R.string.msg_10085fb8523f))
+        return records.filterNotNull().filter { it.owner == account && it.phase == WaterPhase.ARCHIVED_FAULT }
+            .take(MAX_WATER_FAULTS)
+    }
+
+    fun archivedWaterFaults(): List<WaterSession> = synchronized(orderLock) {
+        val account = owner()
+        if (account.isBlank() || token().isBlank()) return@synchronized emptyList()
+        // An unreadable archive must not prevent login. Writes below still fail closed to preserve it.
+        try { readWaterFaults(account) } catch (_: ClientError) { emptyList() }
+    }
+
+    fun archiveWaterFault(session: WaterSession): List<WaterSession> = synchronized(orderLock) {
+        val account = owner()
+        if (account.isBlank() || account != session.owner || token().isBlank())
+            throw ClientError(appText(R.string.water_archive_changed))
+        val current = readWater(account)
+        if (current == null || !session.sameAttempt(current) || session.phase != WaterPhase.ARCHIVED_FAULT ||
+            !session.copy(phase = WaterPhase.UNKNOWN).canArchiveIdleFault)
+            throw ClientError(appText(R.string.water_archive_changed))
+        val records = readWaterFaults(account)
+        if (current.phase == WaterPhase.ARCHIVED_FAULT && records.any(session::sameAttempt))
+            return@synchronized records
+        // STARTING from a prior process is restored as UNKNOWN before the fresh outlet check.
+        if ((current.phase != WaterPhase.STARTING && !current.canArchiveIdleFault) || current.settlementOrder != null)
+            throw ClientError(appText(R.string.water_archive_changed))
+        val updated = (listOf(session) + records.filterNot(session::sameAttempt)).take(MAX_WATER_FAULTS)
+        val gson = Gson()
+        putAll(mapOf("water_$account" to gson.toJson(session), "water_faults_$account" to gson.toJson(updated)))
+        updated
+    }
 
     /**
      * Saved devices are a separate owner-scoped encrypted list. They survive logout, but are only
@@ -245,5 +298,8 @@ class SessionVault(context: Context) {
         true
     }
 
-    companion object { private val orderLock = Any() }
+    companion object {
+        private val orderLock = Any()
+        private const val MAX_WATER_FAULTS = 20
+    }
 }

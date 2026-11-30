@@ -52,4 +52,17 @@
     <string name="diagnostics_clear_confirm_body">"将删除本机保存的排错记录。"</string>
     <string name="diagnostics_clear_confirm">"确认清空"</string>
     <string name="diagnostics_clear_cancel">"取消"</string>
+    <string name="diagnostics_trace">操作编号 %1$d</string>
+    <string name="diagnostics_show_more">显示更早的记录</string>
+    <string name="diagnostics_op_water_action">饮水操作</string>
+    <string name="diagnostics_op_water_session_state">饮水会话状态</string>
+    <string name="diagnostics_op_water_status_decode">解析饮水状态</string>
+    <string name="diagnostics_op_water_start_result">核对启动结果</string>
+    <string name="diagnostics_op_water_command_result">核对设备指令结果</string>
+    <string name="diagnostics_op_water_stop_result">核对结束用水结果</string>
+    <string name="diagnostics_op_water_settlement_result">核对饮水结算结果</string>
+    <string name="diagnostics_status_started">已开始</string>
+    <string name="diagnostics_status_skipped">已跳过</string>
+    <string name="diagnostics_status_unconfirmed">尚未确认</string>
+    <string name="diagnostics_status_pending">等待中</string>
 </resources>

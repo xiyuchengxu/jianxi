@@ -52,4 +52,17 @@
     <string name="diagnostics_clear_confirm_body">"Диагностические записи на этом устройстве будут удалены."</string>
     <string name="diagnostics_clear_confirm">"Очистить журнал"</string>
     <string name="diagnostics_clear_cancel">"Отмена"</string>
+    <string name="diagnostics_trace">Операция %1$d</string>
+    <string name="diagnostics_show_more">Показать предыдущие записи</string>
+    <string name="diagnostics_op_water_action">Действие с водой</string>
+    <string name="diagnostics_op_water_session_state">Состояние сеанса подачи воды</string>
+    <string name="diagnostics_op_water_status_decode">Разбор состояния подачи воды</string>
+    <string name="diagnostics_op_water_start_result">Проверка результата запуска воды</string>
+    <string name="diagnostics_op_water_command_result">Проверка результата команды устройства</string>
+    <string name="diagnostics_op_water_stop_result">Проверка результата остановки воды</string>
+    <string name="diagnostics_op_water_settlement_result">Проверка результата расчёта за воду</string>
+    <string name="diagnostics_status_started">Начато</string>
+    <string name="diagnostics_status_skipped">Пропущено</string>
+    <string name="diagnostics_status_unconfirmed">Не подтверждено</string>
+    <string name="diagnostics_status_pending">Ожидание</string>
 </resources>

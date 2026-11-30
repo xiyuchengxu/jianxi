@@ -1,7 +1,6 @@
 package dev.rain.laundry.ui
 
 import dev.rain.laundry.i18n.appText
-import dev.rain.laundry.i18n.localizedMessage
 import dev.rain.laundry.R
 import android.Manifest
 import android.content.Intent
@@ -27,20 +26,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.rain.laundry.notifications.LaundryLiveMonitor
 import dev.rain.laundry.notifications.LaundryReminders
 import dev.rain.laundry.core.OrderHistory
-import dev.rain.laundry.cloud.CloudReminderUiState
 
 @Composable
-internal fun NotificationSettingsScreen(syncError: String?, cloud: CloudReminderUiState,
-    loggedIn: Boolean,
-    onBind: (String, String, String, Boolean) -> Unit,
-    onCloudRefresh: () -> Unit,
-    onCloudRetry: () -> Unit,
-    onCloudUnbind: () -> Unit,
-    onCloudReauthorize: () -> Unit,
-    onCloudUpdateCode: (String) -> Unit,
-    onCloudTest: () -> Unit,
-    onCloudEnableDeviceAssisted: () -> Unit = {}
-) {
+internal fun NotificationSettingsScreen(syncError: String?) {
     Text(appText(R.string.msg_1ad91bc551f7 , OrderHistory.LIMIT),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     LaundryReminderPermission()
@@ -48,12 +36,6 @@ internal fun NotificationSettingsScreen(syncError: String?, cloud: CloudReminder
     ShizukuKeepAliveSettings()
     Text(syncError ?: appText(R.string.msg_7eb9be087d93),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    LaunchedEffect(loggedIn) {
-        if (loggedIn) onCloudRefresh()
-    }
-    CloudReminderSettings(cloud, loggedIn, onBind, onCloudRefresh, onCloudRetry,
-        onCloudUnbind, onCloudReauthorize, onCloudUpdateCode, onCloudTest,
-        onEnableDeviceAssisted = onCloudEnableDeviceAssisted)
 }
 
 @Composable

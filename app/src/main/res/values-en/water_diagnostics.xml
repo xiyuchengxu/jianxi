@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="water_status_stale" formatted="false">"Last known status · Awaiting an update"</string>
+    <string name="water_last_report_fault" formatted="false">"The platform last reported a device fault"</string>
+    <string name="water_stop_verify_on_machine" formatted="false">"The platform must confirm that this is your session before you can stop it remotely. If water is still flowing, press Stop on the dispenser."</string>
+    <string name="water_check_order_after_fault" formatted="false">"Check that the water has stopped and review your order in Pangguai Life. Contact the dispenser operator if the water keeps running or the bill looks wrong."</string>
+    <string name="water_usage_fault" formatted="false">"The platform reported a problem with this use"</string>
+    <string name="water_fault_outlet_idle" formatted="false">"The outlet is currently idle"</string>
+    <string name="water_archive_action" formatted="false">"Archive this record and select a dispenser"</string>
+    <string name="water_archive_prompt" formatted="false">"First check at the dispenser that the water has stopped. Jianxi will check the outlet again. If it is still idle, the local record will move to Orders → Water. Check Pangguai Life for the final bill."</string>
+    <string name="water_archive_confirm" formatted="false">"Water has stopped. Archive record"</string>
+    <string name="water_archive_done" formatted="false">"Local record archived. You can select a dispenser."</string>
+    <string name="water_archive_changed" formatted="false">"The record or outlet status has changed. Refresh to check again."</string>
+    <string name="water_archive_checking" formatted="false">"Checking the outlet again"</string>
+    <string name="water_archive_history" formatted="false">"Local records of water faults"</string>
+    <string name="water_archive_history_note" formatted="false">"Local record archived. Check the platform bill for the final charge."</string>
+</resources>

@@ -52,4 +52,17 @@
     <string name="diagnostics_clear_confirm_body">"Diagnostic records saved on this device will be deleted."</string>
     <string name="diagnostics_clear_confirm">"Clear log"</string>
     <string name="diagnostics_clear_cancel">"Cancel"</string>
+    <string name="diagnostics_trace">Action %1$d</string>
+    <string name="diagnostics_show_more">Show earlier records</string>
+    <string name="diagnostics_op_water_action">Water action</string>
+    <string name="diagnostics_op_water_session_state">Water session state</string>
+    <string name="diagnostics_op_water_status_decode">Decode water status</string>
+    <string name="diagnostics_op_water_start_result">Check water start result</string>
+    <string name="diagnostics_op_water_command_result">Check device command result</string>
+    <string name="diagnostics_op_water_stop_result">Check water stop result</string>
+    <string name="diagnostics_op_water_settlement_result">Check water settlement result</string>
+    <string name="diagnostics_status_started">Started</string>
+    <string name="diagnostics_status_skipped">Skipped</string>
+    <string name="diagnostics_status_unconfirmed">Unconfirmed</string>
+    <string name="diagnostics_status_pending">Pending</string>
 </resources>

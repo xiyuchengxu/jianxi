@@ -7,13 +7,13 @@
 安装 Python 3 及 Android SDK Build Tools 35.0.0 后，可在工程根目录验证正式 APK。下面的命令适用于已设置 `ANDROID_HOME` 的 macOS 或 Linux 终端。
 
 ```sh
-python3 scripts/verify_release_apk.py jianxi-11.1.0-release.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0" --version 11.1.0 --version-code 49
+python3 scripts/verify_release_apk.py jianxi-12.1.0-release.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0" --version 12.1.0 --version-code 54
 ```
 
 Windows PowerShell 使用以下命令。
 
 ```powershell
-python scripts/verify_release_apk.py jianxi-11.1.0-release.apk --build-tools "$env:ANDROID_HOME/build-tools/35.0.0" --version 11.1.0 --version-code 49
+python scripts/verify_release_apk.py jianxi-12.1.0-release.apk --build-tools "$env:ANDROID_HOME/build-tools/35.0.0" --version 12.1.0 --version-code 54
 ```
 
 验证脚本会检查包名、版本、非调试标志、ZIP 完整性、发行证书和 v1/v2/v3 签名。脚本固定使用官方证书指纹。

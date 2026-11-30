@@ -32,6 +32,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.rain.laundry.core.WaterDevice
 import dev.rain.laundry.core.WaterOutlet
 import dev.rain.laundry.core.WaterPayRoute
+import dev.rain.laundry.core.WaterPhase
+import dev.rain.laundry.core.WaterSession
 import dev.rain.laundry.core.WaterStatus
 import dev.rain.laundry.i18n.AppLanguage
 import dev.rain.laundry.i18n.AppStrings
@@ -161,6 +163,121 @@ class WaterTextContrastRuntimeTest {
         }
     }
 
+    @Test fun cachedWaterFaultShowsTheLastReportAndOnSiteStopInstructions() = withGate { scenario ->
+        val outlet = WaterOutlet("test-outlet", "饮水")
+        val device = WaterDevice("test-device", "测试饮水机", "test-imei", "shop", "org", listOf(outlet), true)
+        val status = WaterStatus(6, 0)
+        val session = WaterSession("test-owner", device, outlet, WaterPhase.UNKNOWN, lastStatus = status)
+        val display = mutableStateOf(UiState(waterDevice = device, waterOutlet = outlet,
+            waterStatus = status, waterSession = session, waterStatusStale = true))
+        scenario.onActivity { activity -> activity.setContent {
+            LaundryTheme(ThemeSettings(splashEnabled = false)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    WaterScreen(display.value, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        } }
+        awaitText(appText(R.string.water_status_stale))
+        awaitText(appText(R.string.water_last_report_fault))
+        awaitText(appText(R.string.water_stop_verify_on_machine))
+        awaitText(appText(R.string.water_check_order_after_fault))
+
+        val running = WaterStatus(2, 2)
+        scenario.onActivity { display.value = display.value.copy(waterStatusStale = false, waterStatus = running,
+            waterSession = session.copy(phase = WaterPhase.USING, lastStatus = running)) }
+        awaitText(appText(R.string.msg_5bdb9263878d))
+        assertNull(visibleText(appText(R.string.water_status_stale)))
+        assertNull(visibleText(appText(R.string.water_stop_verify_on_machine)))
+    }
+
+    @Test fun freshIdleFaultCanBeArchivedOnlyAfterConfirmation() = withGate { scenario ->
+        val outlet = WaterOutlet("outlet", "饮水")
+        val device = WaterDevice("device", "测试饮水机", "test-imei", "shop", "org", listOf(outlet), true)
+        val reported = WaterStatus(6, 1)
+        val session = WaterSession("owner", device, outlet, WaterPhase.UNKNOWN, lastStatus = reported)
+        val display = mutableStateOf(UiState(loggedIn = true, waterDevice = device, waterOutlet = outlet,
+            waterStatus = reported, waterSession = session))
+        val archived = AtomicReference<WaterSession?>()
+        scenario.onActivity { activity -> activity.setContent {
+            LaundryTheme(ThemeSettings(splashEnabled = false)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    WaterScreen(display.value, {}, {}, {}, {}, {}, {}, {}, archiveFault = archived::set)
+                }
+            }
+        } }
+        awaitText(appText(R.string.water_usage_fault))
+        awaitText(appText(R.string.water_fault_outlet_idle))
+        val action = appText(R.string.water_archive_action)
+        val prompt = appText(R.string.water_archive_prompt)
+        clickWaterText(action)
+        awaitText(prompt)
+        assertNull(archived.get())
+
+        // A failed poll during confirmation invalidates the dialog and the current-idle label.
+        scenario.onActivity { display.value = display.value.copy(waterStatusStale = true) }
+        awaitText(appText(R.string.water_status_stale))
+        assertNull(visibleText(action))
+        assertNull(visibleText(appText(R.string.water_fault_outlet_idle)))
+        assertNull(archived.get())
+
+        scenario.onActivity { display.value = display.value.copy(waterStatusStale = false) }
+        clickWaterText(action)
+        clickWaterText(appText(R.string.msg_2cd0f3be8738))
+        assertNull(archived.get())
+        clickWaterText(action)
+        clickWaterText(appText(R.string.water_archive_confirm))
+        assertEquals(session, archived.get())
+    }
+
+    @Test fun archivedFaultAppearsInWaterHistoryWithoutAnOrder() = withGate { scenario ->
+        val outlet = WaterOutlet("archive-outlet", "凉水")
+        val device = WaterDevice("archive-device", "测试饮水机", "test-imei", "shop", "org", listOf(outlet), true)
+        val fault = WaterSession("owner", device, outlet, WaterPhase.ARCHIVED_FAULT, lastStatus = WaterStatus(6, 1))
+        scenario.onActivity { activity -> activity.setContent {
+            LaundryTheme(ThemeSettings(splashEnabled = false)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    OrdersScreen(UiState(loggedIn = true, archivedWaterFaults = listOf(fault)), {}, {}, {}, {})
+                }
+            }
+        } }
+        clickWaterText("饮水")
+        awaitText(appText(R.string.water_archive_history))
+        awaitText("测试饮水机 · 凉水")
+        awaitText(appText(R.string.water_archive_history_note))
+        assertNull(visibleText(appText(R.string.msg_822a8903fcb0)))
+    }
+
+    private fun findNode(node: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (match(node)) return node
+        for (i in 0 until node.childCount) findNode(node.getChild(i), match)?.let { return it }
+        return null
+    }
+
+    private fun visibleText(label: String) = findNode(automation.rootInActiveWindow) {
+        it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label)
+    }
+
+    private fun clickWaterText(label: String) {
+        var lastScroll = 0L
+        await("Timed out clicking water control: $label") {
+            var node = visibleText(label)
+            if (node == null) {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastScroll >= 350) {
+                    findNode(automation.rootInActiveWindow) { it.isVisibleToUser && it.isScrollable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    lastScroll = now
+                }
+                false
+            } else {
+                while (node != null && !node.isClickable) node = node.parent
+                node != null && node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+        }
+        instrumentation.waitForIdleSync()
+    }
+
     private fun markerColor(revision: Int): Int = Color.rgb(20 + (revision * 37 + 41) % 200,
         20 + (revision * 67 + 53) % 200, 20 + (revision * 97 + 71) % 200)
 
@@ -236,27 +353,20 @@ class WaterTextContrastRuntimeTest {
 
     private fun awaitText(text: String): Rect {
         var bounds: Rect? = null
-        await {
-            fun visit(node: AccessibilityNodeInfo?): Boolean {
-                if (node == null) return false
-                if (node.isVisibleToUser && node.text?.toString() == text) {
-                    bounds = Rect().also(node::getBoundsInScreen); return true
-                }
-                for (i in 0 until node.childCount) if (visit(node.getChild(i))) return true
-                return false
-            }
-            visit(automation.rootInActiveWindow)
+        await("Timed out waiting for visible water text: $text") {
+            bounds = visibleText(text)?.let { node -> Rect().also(node::getBoundsInScreen) }
+            bounds != null
         }
         return requireNotNull(bounds)
     }
 
-    private fun await(condition: () -> Boolean) {
+    private fun await(failure: String = "Timed out waiting for water text contrast fixture", condition: () -> Boolean) {
         val until = SystemClock.uptimeMillis() + 10_000
         while (SystemClock.uptimeMillis() < until) {
             if (condition()) return
             SystemClock.sleep(80)
         }
-        fail("Timed out waiting for water text contrast fixture")
+        fail(failure)
     }
 
     private fun withGate(block: (ActivityScenario<MainActivity>) -> Unit) {

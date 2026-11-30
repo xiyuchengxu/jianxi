@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import dev.rain.laundry.cloud.*
 import dev.rain.laundry.core.*
 import dev.rain.laundry.data.*
+import dev.rain.laundry.diagnostics.*
+import dev.rain.laundry.diagnostics.DiagnosticDetail.*
 import dev.rain.laundry.i18n.appText
 import dev.rain.laundry.notifications.*
 import kotlinx.coroutines.*
@@ -27,8 +29,9 @@ data class UiState(
     val laundryProgressError: String? = null,
     val waterDevice: WaterDevice? = null, val waterOutlet: WaterOutlet? = null,
     val waterStatus: WaterStatus? = null, val waterSession: WaterSession? = null,
+    val archivedWaterFaults: List<WaterSession> = emptyList(),
     val waterPayments: List<WaterPayRoute> = emptyList(), val waterPayment: WaterPayRoute? = null,
-    val waterPaymentError: String? = null, val waterUpdateError: String? = null,
+    val waterPaymentError: String? = null, val waterUpdateError: String? = null, val waterStatusStale: Boolean = false,
     val waterAuthorizationPending: Boolean = false, val waterAuthorizationMessage: String? = null,
     val savedDevices: List<SavedDevice> = emptyList(),
     /** Incremented only after a saved record was verified and its page was applied. */
@@ -40,6 +43,11 @@ data class UiState(
 ) {
     val waterPaymentAllowed: Boolean get() = waterPayment != null && waterPayment in waterPayments &&
         waterPaymentError == null && !waterAuthorizationPending
+    val canArchiveWaterFault: Boolean get() = loggedIn && !waterAuthorizationPending && !waterStatusStale &&
+        waterStatus?.idleAfterFault == true && waterSession?.let {
+            it.owner.isNotBlank() && it.canArchiveIdleFault && it.device.id == waterDevice?.id &&
+                it.device.imei == waterDevice?.imei && it.outlet.id == waterOutlet?.id
+        } == true
 }
 data class PaymentLaunch(val orderNo: String, val payload: String)
 data class WaterAuthorizationLaunch(
@@ -57,7 +65,7 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
         order = vault.order()?.let { if (it.phase == OrderPhase.CREATING) it.copy(phase = OrderPhase.UNCONFIRMED) else it },
         orderHistory = vault.orders().map(::restoreOrder),
         waterSession = vault.water()?.let { if (it.phase == WaterPhase.STARTING) it.copy(phase = WaterPhase.UNKNOWN) else it },
-        savedDevices = vault.savedDevices()))
+        archivedWaterFaults = vault.archivedWaterFaults(), savedDevices = vault.savedDevices()))
     val state = _state.asStateFlow()
     private val launchChannel = Channel<PaymentLaunch>(Channel.BUFFERED)
     private val waterAuthorizationChannel = Channel<WaterAuthorizationLaunch>(Channel.BUFFERED)
@@ -140,9 +148,29 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
         return target
     }
     private fun saveWater(session: WaterSession) {
+        val previous = _state.value.waterSession
+        if (session.phase == WaterPhase.ARCHIVED_FAULT) {
+            val faults = vault.archiveWaterFault(session)
+            clearWaterAuthorization()
+            _state.update { it.copy(waterSession = session, archivedWaterFaults = faults,
+                waterDevice = null, waterOutlet = null, waterStatus = null, waterStatusStale = false,
+                waterPayment = null, waterPayments = emptyList(), waterPaymentError = null, waterUpdateError = null) }
+            DiagnosticsLog.record(DiagnosticOperation.WATER_SESSION_STATE, DiagnosticStatus.SUCCESS,
+                details = setOf(PHASE_ARCHIVED_FAULT))
+            return
+        }
         vault.saveWater(session)
+        // A pre-start reading cannot establish that the outlet is idle after sending a command.
+        val beforeCommand = session.phase == WaterPhase.STARTING || (previous?.phase == WaterPhase.STARTING &&
+            session.sameAttempt(previous) && session.lastStatus === previous.lastStatus)
         _state.update { it.copy(waterSession = session, waterDevice = session.device, waterOutlet = session.outlet,
-            waterStatus = session.lastStatus) }
+            waterStatus = session.lastStatus,
+            waterStatusStale = beforeCommand || (it.waterStatusStale && session.lastStatus === it.waterStatus)) }
+        if (previous?.phase != session.phase || previous.recovered != session.recovered ||
+            previous.startedAt != session.startedAt) {
+            DiagnosticsLog.record(DiagnosticOperation.WATER_SESSION_STATE, DiagnosticStatus.SUCCESS,
+                details = state.value.waterDiagnosticState())
+        }
     }
     fun clearMessage() { _state.update { it.copy(message = null) } }
     fun notice(message: String) { _state.update { it.copy(message = message) } }
@@ -242,7 +270,7 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
             (page == Page.WATER || state.value.page == Page.WATER)) {
             clearWaterAuthorization()
             _state.update { it.copy(page = page, waterDevice = null, waterOutlet = null, waterStatus = null,
-                waterPayments = emptyList(), waterPayment = null, waterPaymentError = null, waterUpdateError = null) }
+                waterPayments = emptyList(), waterPayment = null, waterPaymentError = null, waterUpdateError = null, waterStatusStale = false) }
         } else _state.update { it.copy(page = page) }
     }
     /** A transaction record is restored only by explicitly opening it, never as a remembered scan target. */
@@ -251,7 +279,9 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
         val session = state.value.waterSession?.takeIf { it.active } ?: return
         _state.update { it.copy(page = Page.WATER, waterDevice = session.device, waterOutlet = session.outlet,
             waterStatus = session.lastStatus, waterPayments = emptyList(), waterPayment = session.payment,
-            waterPaymentError = null, waterUpdateError = null) }
+            waterPaymentError = null, waterUpdateError = null, waterStatusStale = session.lastStatus != null) }
+        DiagnosticsLog.record(DiagnosticOperation.WATER_SESSION_STATE, DiagnosticStatus.SUCCESS,
+            details = state.value.waterDiagnosticState() + SESSION_RESTORED)
     }
     fun selectMode(mode: WashMode) { if (!state.value.busy) _state.update { it.copy(mode = mode,
         dryerDuration = mode.dryerDurations.firstOrNull { duration -> duration.selectedByPlatform } ?: mode.dryerDurations.firstOrNull(), quote = null,
@@ -263,13 +293,23 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
     }
     fun selectPayment(method: PayRoute) { if (!state.value.busy && method in state.value.methods) _state.update { it.copy(payMethod = method) } }
 
-    private fun work(progress: String, silent: Boolean = false, task: suspend () -> Unit) {
-        if (state.value.busy) return
+    private fun skipWaterAction(action: DiagnosticDetail, reason: DiagnosticDetail) {
+        DiagnosticsLog.record(DiagnosticOperation.WATER_ACTION, DiagnosticStatus.SKIPPED,
+            details = state.value.waterDiagnosticState() + action + reason, trace = DiagnosticsLog.nextTrace())
+    }
+
+    private fun work(progress: String, waterAction: DiagnosticDetail? = null, task: suspend () -> Unit) {
+        if (state.value.busy) {
+            if (waterAction != null) skipWaterAction(waterAction, BUSY)
+            return
+        }
         foregroundRevision++
         LaundryMonitorEngine.beginForeground()
         _state.update { it.copy(busy = true, progress = progress) }
         viewModelScope.launch {
-            try { task() }
+            try {
+                if (waterAction == null) task() else traceWaterAction(waterAction, { state.value }, block = task)
+            }
             catch (e: CancellationException) { throw e }
             catch (_: SessionExpired) { expireLocalSession("登录已过期，请重新登录") }
             catch (e: QuoteChanged) { _state.update { it.copy(quote = e.quote, message = "价格已更新，请重新确认", page = Page.CHECKOUT) } }
@@ -277,7 +317,7 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
                 is BusinessRejected -> e.displayMessage
                 is ClientError -> e.message.orEmpty()
                 else -> "暂时无法处理这份数据，请稍后重试"
-            }; if (silent) _state.update { it.copy(waterUpdateError = message) } else notice(message) }
+            }; notice(message) }
             finally { _state.update { it.copy(busy = false, progress = "") }; LaundryMonitorEngine.endForeground() }
         }
     }
@@ -307,7 +347,7 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
             val water = vault.water()?.let { if (it.phase == WaterPhase.STARTING) it.copy(phase = WaterPhase.UNKNOWN) else it }
             _state.update { UiState(loggedIn = true, phoneLabel = vault.phoneLabel(), order = vault.order()?.let(::restoreOrder),
                 orderHistory = vault.orders().map(::restoreOrder), waterSession = water,
-                savedDevices = vault.savedDevices()) }
+                archivedWaterFaults = vault.archivedWaterFaults(), savedDevices = vault.savedDevices()) }
             cloudReminder.onSessionAvailable(vault.owner())
         }
     }
@@ -572,17 +612,19 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
                         if (historyWrite == SavedDeviceWrite.STALE || !current()) return@work
                         val devices = runCatching { vault.savedDevices() }.getOrDefault(state.value.savedDevices)
                         clearWaterAuthorization()
-                        _state.update { it.copy(waterDevice = scanned.device, waterOutlet = outlet, waterStatus = null,
+                        _state.update { it.copy(waterDevice = scanned.device, waterOutlet = outlet, waterStatus = active?.lastStatus,
                             waterPayments = emptyList(), waterPayment = null, waterPaymentError = null,
-                            waterUpdateError = null, page = Page.WATER, savedDevices = devices,
+                            waterUpdateError = null, waterStatusStale = active?.lastStatus != null, page = Page.WATER, savedDevices = devices,
                             savedDeviceStatus = null,
                             message = if (historyWrite == SavedDeviceWrite.UNAVAILABLE)
                                 appText(R.string.saved_device_save_failed) else it.message,
                             savedDeviceSelection = if (expectedSaved != null) it.savedDeviceSelection + 1
                                 else it.savedDeviceSelection) }
-                        queryCurrentDeviceValue(::current) {
-                            loadWaterPayments(scanned.device, ::current)
-                            reconcileWater(::current)
+                        traceWaterAction(DEVICE_SELECTED, { state.value }, ::current) {
+                            queryCurrentDeviceValue(::current) {
+                                loadWaterPayments(scanned.device, ::current)
+                                reconcileWater(::current)
+                            }
                         }
                     }
                 }
@@ -605,8 +647,8 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
     fun selectWaterOutlet(outlet: WaterOutlet) {
         val device = state.value.waterDevice ?: return
         if (state.value.waterSession?.active == true || state.value.waterAuthorizationPending || outlet !in device.outlets) return
-        work("正在查询出水口") {
-            _state.update { it.copy(waterOutlet = outlet, waterStatus = null, waterUpdateError = null,
+        work("正在查询出水口", OUTLET_SELECTED) {
+            _state.update { it.copy(waterOutlet = outlet, waterStatus = null, waterUpdateError = null, waterStatusStale = false,
                 savedDeviceStatus = it.savedDeviceStatus?.takeUnless { status -> status.kind == SavedDeviceKind.WATER }) }
             reconcileWater()
         }
@@ -616,15 +658,19 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
             _state.update { it.copy(waterPayment = payment, waterAuthorizationMessage = null) }
     }
     fun startWater() {
-        val device = state.value.waterDevice ?: return
-        val outlet = state.value.waterOutlet ?: return
-        if (!state.value.loggedIn || vault.owner().isBlank()) { notice("请先登录后使用饮水机"); return }
-        if (state.value.waterAuthorizationPending) { notice("请先完成支付宝授权并返回核验"); return }
-        if (unfinishedOrder() != null) { notice("请先处理未完成的订单"); return }
+        val device = state.value.waterDevice ?: return skipWaterAction(START_CONFIRMED, NO_DEVICE)
+        val outlet = state.value.waterOutlet ?: return skipWaterAction(START_CONFIRMED, NO_OUTLET)
+        fun blocked(reason: DiagnosticDetail, message: String) {
+            skipWaterAction(START_CONFIRMED, reason)
+            notice(message)
+        }
+        if (!state.value.loggedIn || vault.owner().isBlank()) return blocked(LOGIN_REQUIRED, "请先登录后使用饮水机")
+        if (state.value.waterAuthorizationPending) return blocked(AUTH_PENDING, "请先完成支付宝授权并返回核验")
+        if (unfinishedOrder() != null) return blocked(ORDER_PENDING, "请先处理未完成的订单")
         val payment = state.value.waterPayment
-        if (!state.value.waterPaymentAllowed || payment == null) { notice("请先刷新并选择饮水支付方式"); return }
-        if (!location.permitted()) { notice("开始用水前需要定位，用于确认设备所在位置"); return }
-        work("正在启动饮水机") {
+        if (!state.value.waterPaymentAllowed || payment == null) return blocked(PAYMENT_UNAVAILABLE, "请先刷新并选择饮水支付方式")
+        if (!location.permitted()) return blocked(LOCATION_REQUIRED, "开始用水前需要定位，用于确认设备所在位置")
+        work("正在启动饮水机", START_CONFIRMED) {
             val returned = returnedWaterAuthorization?.takeIf { matchesWaterAuthorization(it, requirePending = false) }
             returnedWaterAuthorization = null
             try {
@@ -739,26 +785,65 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
         }
         return null
     }
+    fun archiveWaterFault(expected: WaterSession) {
+        val owner = vault.owner()
+        val token = vault.token()
+        fun sameAccount(): Boolean = expected.owner == owner && token.isNotBlank() &&
+            vault.owner() == owner && vault.token() == token
+        fun current(): Boolean = sameAccount() && state.value.page == Page.WATER &&
+            state.value.canArchiveWaterFault && expected.sameAttempt(state.value.waterSession)
+        if (!current()) {
+            skipWaterAction(ARCHIVE_FAULT_CONFIRMED, STALE_RESULT)
+            notice(appText(R.string.water_archive_changed))
+            return
+        }
+        work(appText(R.string.water_archive_checking), ARCHIVE_FAULT_CONFIRMED) {
+            val archived = try {
+                waterWorkflow.archiveIdleFault(expected, ::current)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SessionExpired) {
+                throw error
+            } catch (error: Exception) {
+                if (current()) markWaterStatusReadFailed(error)
+                throw error
+            }
+            if (!archived) {
+                if (!sameAccount()) return@work
+                throw ClientError(appText(R.string.water_archive_changed))
+            }
+            notice(appText(R.string.water_archive_done))
+        }
+    }
+
     fun endWater() {
-        work("正在结束用水") {
-            waterWorkflow.finish()
+        work("正在结束用水", STOP_CONFIRMED) {
+            try {
+                waterWorkflow.finish()
+            } catch (error: InvalidWaterStatus) {
+                markWaterStatusReadFailed(error)
+                throw error
+            }
             reconcileWater()
         }
     }
     fun refreshWater(silent: Boolean = false) {
-        if (state.value.waterDevice == null || state.value.waterAuthorizationPending) return
+        val device = state.value.waterDevice
+        if (device == null || state.value.waterAuthorizationPending) {
+            if (!silent) skipWaterAction(REFRESH_MANUAL, if (device == null) NO_DEVICE else AUTH_PENDING)
+            return
+        }
         if (silent) {
             if (state.value.busy || waterRefreshJob?.isActive == true) return
             val owner = vault.owner()
-            val device = state.value.waterDevice
             val outlet = state.value.waterOutlet
             val revision = foregroundRevision
             val isCurrent = { foregroundRevision == revision && !state.value.busy &&
                 state.value.loggedIn && vault.owner() == owner && state.value.page == Page.WATER &&
-                state.value.waterDevice?.id == device?.id && state.value.waterOutlet?.id == outlet?.id }
+                state.value.waterDevice?.id == device.id && state.value.waterOutlet?.id == outlet?.id }
             // Polling updates data in place and never toggles the page-wide busy/progress layout.
             waterRefreshJob = viewModelScope.launch {
-                try { reconcileWater(isCurrent) }
+                try { traceWaterAction(REFRESH_POLL, { state.value }, isCurrent) { reconcileWater(isCurrent) } }
                 catch (error: CancellationException) { throw error }
                 catch (_: SessionExpired) {
                     if (isCurrent()) expireLocalSession("登录已过期，请重新登录")
@@ -772,10 +857,10 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        work(if (silent) "" else "正在刷新饮水状态", silent) {
-            if (!silent) loadWaterPayments(state.value.waterDevice!!)
+        work("正在刷新饮水状态", REFRESH_MANUAL) {
+            if (state.value.waterSession?.active != true) loadWaterPayments(device)
             reconcileWater()
-            if (!silent && state.value.waterPaymentError == null &&
+            if (state.value.waterPaymentError == null &&
                 state.value.waterSession?.active != true && state.value.waterPayment?.requiresAlipayAgreement == true) {
                 val device = state.value.waterDevice ?: return@work
                 val owner = vault.owner()
@@ -795,7 +880,7 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
                         "支付宝授权状态尚未确认，请稍后刷新核验。") }
                     throw error
                 }
-            } else if (!silent && !state.value.waterAuthorizationPending) {
+            } else if (!state.value.waterAuthorizationPending) {
                 _state.update { it.copy(waterAuthorizationMessage = null) }
             }
         }
@@ -818,9 +903,16 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
         if (!isCurrent()) return
         val outlet = state.value.waterOutlet ?: return
         val device = state.value.waterDevice ?: return
-        val status = api.waterStatus(outlet)
+        val status = try {
+            api.waterStatus(outlet)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (isCurrent()) markWaterStatusReadFailed(error)
+            throw error
+        }
         if (!isCurrent()) return
-        _state.update { it.copy(waterStatus = status, waterUpdateError = null) }
+        _state.update { it.copy(waterStatus = status, waterUpdateError = null, waterStatusStale = false) }
         var session = state.value.waterSession?.takeIf { it.device.id == device.id && it.outlet.id == outlet.id && it.active }
         if (session == null && status.mine && vault.owner().isNotBlank()) {
             session = WaterSession(vault.owner(), device, outlet, WaterPhase.USING, lastStatus = status, recovered = true)
@@ -841,6 +933,15 @@ class LaundryViewModel(application: Application) : AndroidViewModel(application)
             notice(if (order.phase.finished) "饮水已结束，平台已返回结算账单" else "饮水已结束，请在订单中确认并支付账单")
         }
     }
+    private fun markWaterStatusReadFailed(error: Exception) {
+        val message = when (error) {
+            is BusinessRejected -> error.displayMessage
+            is ClientError -> error.message
+            else -> "饮水状态暂时无法刷新，请稍后重试"
+        }
+        _state.update { it.copy(waterStatusStale = it.waterStatus != null, waterUpdateError = message) }
+    }
+
     fun preview() {
         val device = state.value.device ?: return; val mode = state.value.mode ?: return
         work("正在确认价格") {

@@ -23,13 +23,29 @@ data class DiagnosticsExportState(
 class DiagnosticsExportViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableState = MutableStateFlow(DiagnosticsExportState())
     val state = mutableState.asStateFlow()
+    private var pendingEntries: List<DiagnosticEntry>? = null
 
-    fun export(target: Uri, snapshot: String) {
+    fun preparePicker(): Long {
+        clearResult()
+        pendingEntries = DiagnosticsLog.entries.value
+        return System.currentTimeMillis()
+    }
+
+    fun finishPicker(target: Uri?, cutoff: Long) {
+        // If Android killed the process while the picker was open, recover from the local history.
+        val entries = pendingEntries ?: DiagnosticsLog.entries.value.filter { it.timeMs <= cutoff }
+        pendingEntries = null
+        if (target != null) export(target) { DiagnosticCodec.export(entries) }
+    }
+
+    fun export(target: Uri, snapshot: String) = export(target) { snapshot }
+
+    private fun export(target: Uri, text: () -> String) {
         if (mutableState.value.writing) return
         mutableState.value = DiagnosticsExportState(writing = true)
         viewModelScope.launch {
             try {
-                val saved = writeDiagnosticsText(getApplication<Application>().contentResolver, target, snapshot)
+                val saved = writeDiagnosticsText(getApplication<Application>().contentResolver, target, text)
                 mutableState.value = DiagnosticsExportState(result =
                     if (saved) DiagnosticsExportResult.SAVED else DiagnosticsExportResult.FAILED)
             } finally {
@@ -43,18 +59,19 @@ class DiagnosticsExportViewModel(application: Application) : AndroidViewModel(ap
     }
 
     fun pickerFailed() {
+        pendingEntries = null
         if (!mutableState.value.writing)
             mutableState.value = DiagnosticsExportState(result = DiagnosticsExportResult.FAILED)
     }
 }
 
 /** No network URI handling and no raw exception text is returned to the screen or diagnostics. */
-internal suspend fun writeDiagnosticsText(resolver: ContentResolver, target: Uri, snapshot: String): Boolean =
+private suspend fun writeDiagnosticsText(resolver: ContentResolver, target: Uri, text: () -> String): Boolean =
     withContext(Dispatchers.IO) {
         if (target.scheme !in setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)) return@withContext false
         try {
             resolver.openOutputStream(target, "wt")?.use { stream ->
-                stream.write(snapshot.toByteArray(Charsets.UTF_8))
+                stream.write(text().toByteArray(Charsets.UTF_8))
             } != null
         } catch (cancelled: CancellationException) {
             throw cancelled

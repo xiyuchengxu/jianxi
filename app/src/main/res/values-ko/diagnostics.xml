@@ -52,4 +52,17 @@
     <string name="diagnostics_clear_confirm_body">"이 기기에 저장된 진단 기록이 삭제됩니다."</string>
     <string name="diagnostics_clear_confirm">"로그 지우기"</string>
     <string name="diagnostics_clear_cancel">"취소"</string>
+    <string name="diagnostics_trace">작업 번호 %1$d</string>
+    <string name="diagnostics_show_more">이전 기록 보기</string>
+    <string name="diagnostics_op_water_action">급수 작업</string>
+    <string name="diagnostics_op_water_session_state">급수 세션 상태</string>
+    <string name="diagnostics_op_water_status_decode">급수 상태 해석</string>
+    <string name="diagnostics_op_water_start_result">급수 시작 결과 확인</string>
+    <string name="diagnostics_op_water_command_result">기기 명령 결과 확인</string>
+    <string name="diagnostics_op_water_stop_result">급수 종료 결과 확인</string>
+    <string name="diagnostics_op_water_settlement_result">급수 정산 결과 확인</string>
+    <string name="diagnostics_status_started">시작됨</string>
+    <string name="diagnostics_status_skipped">건너뜀</string>
+    <string name="diagnostics_status_unconfirmed">미확인</string>
+    <string name="diagnostics_status_pending">대기 중</string>
 </resources>

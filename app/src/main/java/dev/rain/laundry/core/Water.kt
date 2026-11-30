@@ -3,6 +3,7 @@ package dev.rain.laundry.core
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -28,8 +29,11 @@ data class WaterStatus(val status: Int, val workStatus: Int, val amount: String 
     val mine: Boolean get() = workStatus == 2 && !ended && status != 6
     // status describes a usage result; workStatus describes whether the outlet is available now.
     val available: Boolean get() = workStatus == 1
+    val idleAfterFault: Boolean get() = status == 6 && workStatus == 1
 }
-enum class WaterPhase { STARTING, WAITING, USING, ENDING, SETTLING, ENDED, UNKNOWN, REJECTED }
+internal enum class WaterStatusField { PAYLOAD, STATUS, WORK_STATUS, AMOUNT }
+internal class InvalidWaterStatus(val field: WaterStatusField, message: String) : ClientError(message)
+enum class WaterPhase { STARTING, WAITING, USING, ENDING, SETTLING, ENDED, UNKNOWN, REJECTED, ARCHIVED_FAULT }
 data class WaterSession(
     val owner: String, val device: WaterDevice, val outlet: WaterOutlet, val phase: WaterPhase,
     val orderNo: String = "", val msgId: String = "", val amount: String = "", val identify: String = "",
@@ -37,7 +41,12 @@ data class WaterSession(
     val settlementOrder: LocalOrder? = null, val initialIdentify: String = "", val observedRunning: Boolean = false,
     val payment: WaterPayRoute? = null, val recovered: Boolean = false
 ) {
-    val active: Boolean get() = phase != WaterPhase.ENDED && phase != WaterPhase.REJECTED
+    val active: Boolean get() = phase != WaterPhase.ENDED && phase != WaterPhase.REJECTED && phase != WaterPhase.ARCHIVED_FAULT
+    val canArchiveIdleFault: Boolean get() = phase == WaterPhase.UNKNOWN && lastStatus?.idleAfterFault == true && settlementOrder == null
+
+    fun sameAttempt(other: WaterSession?): Boolean = other != null && owner == other.owner &&
+        startedAt == other.startedAt && device.id == other.device.id && device.imei == other.device.imei &&
+        outlet.id == other.outlet.id
 }
 data class WaterStart(val orderNo: String, val msgId: String, val verificationIssue: ClientError? = null)
 class WaterStartNotSent(message: String, val authorization: WaterAlipayAuthorization? = null) : ClientError(message)
@@ -133,17 +142,22 @@ object WaterRules {
     }
 
     fun status(data: JsonElement): WaterStatus {
-        if (!data.isJsonObject) throw ClientError("饮水状态尚未确认，请稍后刷新")
+        if (!data.isJsonObject) throw InvalidWaterStatus(WaterStatusField.PAYLOAD, "饮水状态尚未确认，请稍后刷新")
         val value = data.asJsonObject
         val status = value.text("status").toIntOrNull()?.takeIf { it in 0..6 }
-            ?: throw ClientError("饮水状态格式尚未适配")
+            ?: throw InvalidWaterStatus(WaterStatusField.STATUS, "饮水状态格式尚未适配")
         val work = value.text("workStatus", "0").toIntOrNull()?.takeIf { it in 0..3 }
-            ?: throw ClientError("饮水设备占用状态格式尚未适配")
-        val amount = value.text("amount").let { if (it.isBlank()) "" else decimal(it) }
+            ?: throw InvalidWaterStatus(WaterStatusField.WORK_STATUS, "饮水设备占用状态格式尚未适配")
+        val amount = try {
+            value.text("amount").let { if (it.isBlank()) "" else decimal(it) }
+        } catch (error: ClientError) {
+            throw InvalidWaterStatus(WaterStatusField.AMOUNT, error.message ?: "饮水计费数据异常，请刷新设备")
+        }
         return WaterStatus(status, work, amount, value.text("identify"))
     }
 
     fun apply(session: WaterSession, status: WaterStatus): WaterSession {
+        if (session.phase == WaterPhase.ARCHIVED_FAULT) return session
         val runningSeen = session.observedRunning || session.phase in setOf(WaterPhase.USING, WaterPhase.ENDING) || status.mine
         val freshResult = runningSeen || (status.identify.isNotBlank() &&
             (status.identify != session.initialIdentify || status.identify == session.orderNo))
@@ -157,7 +171,8 @@ object WaterRules {
             status.mine -> if (session.phase == WaterPhase.ENDING) WaterPhase.ENDING else WaterPhase.USING
             else -> if (session.phase in setOf(WaterPhase.STARTING, WaterPhase.WAITING)) WaterPhase.WAITING else WaterPhase.UNKNOWN
         }
-        return session.copy(phase = phase, lastStatus = status, amount = status.amount, observedRunning = runningSeen,
+        val amount = if (status.idleAfterFault) status.amount.ifBlank { session.amount } else status.amount
+        return session.copy(phase = phase, lastStatus = status, amount = amount, observedRunning = runningSeen,
             identify = status.identify.ifBlank { session.identify })
     }
 }
@@ -203,6 +218,29 @@ class WaterWorkflow(private val gateway: WaterGateway, private val read: () -> W
             orderNo = result.orderNo, msgId = result.msgId).also(save)
         result.verificationIssue?.let { throw it }
         session
+    }
+
+    /** Leave only this local attempt after explicit confirmation. The fresh read never issues a device or payment command. */
+    suspend fun archiveIdleFault(expected: WaterSession, isCurrent: () -> Boolean): Boolean = mutex.withLock {
+        val selected = read() ?: return@withLock false
+        if (!isCurrent() || !expected.sameAttempt(selected) || !selected.canArchiveIdleFault) return@withLock false
+        val latest = try {
+            gateway.waterStatus(selected.outlet)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!isCurrent() || !selected.sameAttempt(read())) return@withLock false
+            throw error
+        }
+        val session = read() ?: return@withLock false
+        if (!isCurrent() || !selected.sameAttempt(session) || !session.canArchiveIdleFault) return@withLock false
+        val current = WaterRules.apply(session, latest)
+        if (!current.canArchiveIdleFault) {
+            save(current)
+            return@withLock false
+        }
+        save(current.copy(phase = WaterPhase.ARCHIVED_FAULT))
+        true
     }
 
     suspend fun finish(): WaterSession = mutex.withLock {

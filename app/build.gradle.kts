@@ -11,10 +11,10 @@ android {
         applicationId = "dev.rain.laundry"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "11.1.0"
-        buildConfigField("String", "INTERNAL_VERSION", "\"0.1.48\"")
-        manifestPlaceholders["internalVersion"] = "0.1.48"
+        versionCode = 54
+        versionName = "12.1.0"
+        buildConfigField("String", "INTERNAL_VERSION", "\"0.1.53\"")
+        manifestPlaceholders["internalVersion"] = "0.1.53"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
